@@ -130,7 +130,7 @@ Use `cp-restore` to restore stock firmware under normal conditions.
 python tools/pilot.py flash cp-restore @cpArgs --yes
 ```
 
-For `mixed_danger_w0_only` or `corrupt_windows`, keep the camera powered and connected. A write failure in an active service session can trigger automatic stock repair if the image matches stock outside the two windows. If a service session is available, `cp-repair-restore --yes` provides the same guarded restoration explicitly. `unknown` means the tool refuses the write. Retain `cp-device-state.json` and the backup for diagnosis. See the [ILCE-6700 2.00 CP flash record](CP-FLASH-RECORD-A6700-2.00.md) for the device test and its recovery limits.
+For `mixed_danger_w0_only` or `corrupt_windows`, keep the camera powered and connected. A write failure in an active service session can trigger automatic stock repair if the image matches stock outside the two windows. If a service session is available, `cp-repair-restore --yes` provides the same guarded restoration explicitly. `unknown` means the tool refuses the write; this includes any CP image that carries other CP patches outside the two windows, so every CP action is refused on such a camera. Retain `cp-device-state.json` and the backup for diagnosis. Restore and recovery without a USB service session remain unverified.
 
 ## 4. Install Extension Modules
 

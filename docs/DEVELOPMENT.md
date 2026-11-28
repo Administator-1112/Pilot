@@ -77,6 +77,22 @@ python tools/pilot.py flash cp-restore --map patch.a6700.json --yes
 
 加固刷写器先确认 CP 文件系统和 WBI2 状态，安装时先持久化处理函数，再写入口跳转，恢复时顺序反过来。每一阶段都执行 `fsync` 和回读。主机校验完整镜像哈希，写前持久化备份，写后核对完整目标镜像。确认仅补丁窗口异常后，可以尝试在同一服务会话恢复原厂。
 
-在 Linux 或 WSL 下运行 `bash patch/build_pilot_cp_flash.sh` 可重建刷写器。主机端固定校验随仓库提供的刷写器 SHA-256，换工具链构建时需核对生成物并同步更新钉值。测试命令和实机验收记录见 [α6700 2.00 CP 刷写记录](CP-FLASH-RECORD-A6700-2.00.md)。
+在 Linux 或 WSL 下运行 `bash patch/build_pilot_cp_flash.sh` 可重建刷写器；它默认覆盖 `patch/pilot_cp_flash.so`，用 `PILOT_CP_FLASH_OUT` 可输出到别处。主机端固定校验随仓库提供的刷写器 SHA-256，换工具链构建时需核对生成物并同步更新钉值。
+
+离线检查：
+
+```sh
+python -m unittest discover -s patch/tests -p 'test_*.py'
+python -m unittest discover -s tools/tests -p 'test_*.py'
+```
+
+C 写手的故障注入测试需要 Linux 或 WSL。`TMPDIR` 要指向 Linux 本地路径，指向 `/mnt/` 下的 Windows 盘会让 `mkdtemp` 失败：
+
+```sh
+mkdir -p build
+cc -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -fno-omit-frame-pointer -o build/test_cp_flash_host patch/tests/test_cp_flash_host.c
+TMPDIR=/tmp build/test_cp_flash_host
+```
 
 [返回首页](../README.md)

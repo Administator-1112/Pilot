@@ -123,7 +123,7 @@ python tools/pilot.py flash cp-install @cpArgs --yes
 python tools/pilot.py flash cp-restore @cpArgs --yes
 ```
 
-收到 `mixed_danger_w0_only` 或 `corrupt_windows` 时，保持供电与 USB 连接。写入失败后，若窗口之外的内容与原厂一致，工具可在同一服务会话中尝试自动恢复。有可用服务会话时，也可用 `cp-repair-restore --yes` 显式执行这一受限恢复。`unknown` 状态会拒绝写入。请保留 `cp-device-state.json` 和备份。实机记录及恢复验证范围见 [α6700 2.00 CP 刷写记录](CP-FLASH-RECORD-A6700-2.00.md)。
+收到 `mixed_danger_w0_only` 或 `corrupt_windows` 时，保持供电与 USB 连接。写入失败后，若窗口之外的内容与原厂一致，工具可在同一服务会话中尝试自动恢复。有可用服务会话时，也可用 `cp-repair-restore --yes` 显式执行这一受限恢复。`unknown` 状态会拒绝写入；窗口之外带有其他 CP 补丁的镜像同样会被判为 `unknown`，此时所有 CP 操作都会被拒绝。请保留 `cp-device-state.json` 和备份。restore 与无 USB 服务会话时的恢复仍未验证。
 
 ## 4. 安装扩展模块
 
