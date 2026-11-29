@@ -14,7 +14,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$(dirname "$OUT")"
 "$CC" -std=c11 -O2 -march=armv8-a -mno-outline-atomics \
     -fno-stack-protector -fPIC -fvisibility=hidden -Wall -Wextra -Werror \
-    -I "$ROOT/patch" -c "$MODULE_DIR/pilot_menu_ui.c" \
+    -I "$ROOT/patch" -I "$MODULE_DIR" -c "$MODULE_DIR/pilot_menu_ui.c" \
     -o "$TMP/pilot_menu_ui.o"
 
 "$CC" -shared -nostdlib -Wl,-soname,pilot_menu_ui.so \

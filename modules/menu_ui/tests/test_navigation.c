@@ -144,6 +144,22 @@ static void fake_set_string_cstr(void *sprite, const char *str)
         snprintf(test_last_slot1_str, sizeof(test_last_slot1_str), "%s", str ? str : "");
 }
 
+static int picker_controller;
+static uint32_t picker_choice;
+
+static const uint32_t *fake_picker_focused(void)
+{
+    return &picker_choice;
+}
+
+static void fake_picker_close(void *ctrl)
+{
+    assert(ctrl == &picker_controller);
+    const uint32_t source = PILOT_OPT_SCREEN_ID;
+    pilot_293_ctrl_enter_hook(test_ctrl, &source);
+    pilot_293_view_update_hook(g_active_293_view, 1u);
+}
+
 static unsigned test_opt_callbacks;
 static void test_opt_on_change(PilotUiOption *opt, void *user)
 {
@@ -248,6 +264,7 @@ int main(void)
     /* Validate module [_ON]/[OFF] labels, description, and detail toggle shell. */
     test_patch_failure = 0;
     g_mods_loaded = 0;
+    g_menu_lang = PILOT_LANG_ZH;
     parse_modules_json("{\"modules\":{\"pilot_menu_ui.so\":true,\"pilot_6k.so\":false}}");
     assert(g_mod_count == 2u && g_mod_enabled[0] == 1 && g_mod_enabled[1] == 0);
     snprintf(g_mod_titles[0], sizeof(g_mod_titles[0]), "Menu UI");
@@ -365,6 +382,58 @@ int main(void)
     pilot_2a7_apply_selection(2u); /* choose "4:3" */
     assert(test_opts[1].value == 2 && test_opt_callbacks == 4u);
     assert(strcmp(g_list_val_strings[1], "4:3") == 0);
+
+    /* Confirm both language choices with the actual picker hook and a reused
+     * list controller. The original list remains open and keeps its focus. */
+    assert(pilot_ui_register_options_v1("pilot_menu_ui.so", g_menu_ui_options, 1u) == PILOT_STATUS_OK);
+    parse_modules_json("{\"modules\":{\"pilot_menu_ui.so\":true,\"pilot_canvas.so\":true,"
+                       "\"pilot_desqueeze.so\":true}}");
+    static const char *const options_en[] = {"Off", "On"};
+    static PilotUiOption canvas_option = {
+        .label = "Focus Distance", .kind = PILOT_UI_OPT_ENUM,
+        .value = 1, .choices = options_en, .choice_count = 2,
+    };
+    assert(pilot_ui_register_options_v1("pilot_canvas.so", &canvas_option, 1u) == PILOT_STATUS_OK);
+    static const char *const options_zh[] = {"16:9 (常规)", "3:2 (OpenGate)"};
+    static PilotUiOption desqueeze_option = {
+        .label = "画幅基准", .kind = PILOT_UI_OPT_ENUM,
+        .value = 0, .choices = options_zh, .choice_count = 2,
+    };
+    assert(pilot_ui_register_options_v1("pilot_desqueeze.so", &desqueeze_option, 1u) ==
+           PILOT_STATUS_OK);
+    build_root_page(NULL);
+    g_pending_list_page = &g_mod_opt_pages[0];
+    pilot_apply_pending_list_page();
+    g_active_293_view = test_ctrl;
+    g_in_pilot_293 = 1;
+    g_pilot_detail_active = 0;
+    install_function(APPFW_2A7_GET_FOCUSED_OFF, (void (*)(void))fake_picker_focused);
+    install_function(APPFW_2A7_CLOSE_OFF, (void (*)(void))fake_picker_close);
+    pilot_set_string_rid_hook(&test_action_sprite_dummy, PILOT_RID_LIST_ITEM_BASE);
+    pilot_set_string_rid_hook(&test_slot1_sprite_dummy, PILOT_RID_LIST_VAL_BASE);
+    for (unsigned i = 0; i < 2; ++i) {
+        PilotMenuLang target = i == 0u ? PILOT_LANG_EN : PILOT_LANG_ZH;
+        pilot_save_list_return(test_ctrl, PILOT_ITEM_ID_BASE);
+        g_pilot_2a7_mod_idx = 0u;
+        g_pilot_2a7_row_idx = 0u;
+        g_pilot_2a7_active = 1;
+        test_item = PILOT_OPT_GROUP_ID;
+        picker_choice = PILOT_OPT_CHOICE_KEY_BASE + target;
+        assert(pilot_2a7_confirm_hook(&picker_controller, NULL) == 1u);
+        assert(g_menu_lang == target && !g_lang_list_dirty && !g_lang_sprites_dirty);
+        assert(g_active_page == &g_mod_opt_pages[0] && test_item == PILOT_ITEM_ID_BASE);
+        assert(strcmp(test_last_action_str, pilot_menu_get_strings(target)->lang_option_label) == 0);
+        assert(strcmp(test_last_slot1_str, k_pilot_lang_names[target]) == 0);
+        assert(strcmp(test_written_json, target == PILOT_LANG_EN ? "lang=en\n" : "lang=zh\n") == 0);
+        const PilotUiPage *canvas = build_module_opt_list_page((void *)(uintptr_t)1);
+        assert(strcmp(canvas->components[0].label, i ? "对焦距离" : "Focus Distance") == 0);
+        assert(strcmp(canvas->components[0].value, i ? "开启" : "On") == 0);
+        assert(strcmp(canvas_option.label, "Focus Distance") == 0 && canvas_option.choices == options_en);
+        const PilotUiPage *desqueeze = build_module_opt_list_page((void *)(uintptr_t)2);
+        assert(strcmp(desqueeze->components[0].label, i ? "画幅基准" : "Aspect Base") == 0);
+        assert(strcmp(desqueeze->components[0].value, i ? "16:9 (常规)" : "16:9 (Normal)") == 0);
+        assert(strcmp(desqueeze_option.label, "画幅基准") == 0 && desqueeze_option.choices == options_zh);
+    }
 
     munmap(mapping, 0x5000000);
     puts("PASS navigation lifecycle, repeated returns, native pass-through, focus diagnostics, patch errors, toggle shell");

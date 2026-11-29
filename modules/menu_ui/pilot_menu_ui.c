@@ -333,6 +333,11 @@ static ctrl_event_fn g_orig_1c3_confirm;
 static text_set_rid_fn g_orig_set_string_rid;
 static text_set_cstr_fn g_orig_set_string_cstr;
 
+static int g_lang_list_dirty;
+static int g_lang_sprites_dirty;
+static void pilot_refresh_language_rows(void);
+static int pilot_reopen_opt_page(void *ctrl, size_t mod_idx, uint32_t focus_item);
+
 static void ui_log(const char *msg)
 {
     if (g_api && g_api->log && g_api->log->print)
@@ -575,7 +580,7 @@ static int read_modules_json_fsys(char *buf, size_t cap)
     return read_pilot_file_fsys(path, buf, cap);
 }
 
-static PilotMenuLang g_menu_lang = PILOT_LANG_EN;
+static _Atomic PilotMenuLang g_menu_lang = PILOT_LANG_EN;
 
 static const PilotMenuStrings *ui_str(void)
 {
@@ -908,6 +913,14 @@ static void refresh_all_ui_language(void)
             else
                 snprintf(g_mod_desc_bufs[i], sizeof(g_mod_desc_bufs[i]),
                          "%s", s->no_description);
+        } else {
+            /* No config.json on the card: keep titles/descs in sync with
+             * build_root_page() semantics instead of leaving stale text. */
+            format_default_module_title(g_mod_names[i],
+                                        g_mod_titles[i],
+                                        sizeof(g_mod_titles[i]));
+            snprintf(g_mod_desc_bufs[i], sizeof(g_mod_desc_bufs[i]),
+                     "%s", s->no_description);
         }
         PilotModDescReg *dreg = find_module_desc_reg(g_mod_names[i]);
         if (dreg && dreg->active)
@@ -927,13 +940,16 @@ static void on_lang_option_changed(PilotUiOption *opt, void *user)
         ((size_t)opt->value < (size_t)PILOT_LANG_COUNT)
             ? (PilotMenuLang)opt->value
             : PILOT_LANG_EN;
+    if (next == g_menu_lang)
+        return;
     g_menu_lang = next;
-    (void)save_lang_config_fsys(next);
+    int saved = save_lang_config_fsys(next);
     refresh_all_ui_language();
+    g_lang_list_dirty = 1;
 
-    char msg[64];
-    snprintf(msg, sizeof(msg), "PILOT_UI_LANG lang=%s",
-             k_pilot_lang_codes[(size_t)next]);
+    char msg[72];
+    snprintf(msg, sizeof(msg), "PILOT_UI_LANG lang=%s saved=%d",
+             k_pilot_lang_codes[(size_t)next], saved);
     ui_log(msg);
 }
 
@@ -1193,8 +1209,10 @@ static int active_opt_array(size_t mod_idx, PilotUiOption **out_opts, size_t *ou
     return 1;
 }
 
+#include "pilot_ui_option_language.inc"
+
 static void format_option_list_value(char *val_out, size_t val_cap,
-                                     const PilotUiOption *opt)
+                                     const char *module, const PilotUiOption *opt)
 {
     if (!val_out || !val_cap)
         return;
@@ -1213,14 +1231,15 @@ static void format_option_list_value(char *val_out, size_t val_cap,
     if (opt->kind == PILOT_UI_OPT_BOOL) {
         snprintf(val_out, val_cap, "%s", opt->value ? s->toggle_on : s->toggle_off);
     } else if (opt->kind == PILOT_UI_OPT_ENUM) {
+        PilotOptionText text = pilot_option_text(module, opt);
         const char *val = "?";
-        if (opt->choices && opt->choice_count > 0u) {
+        if (text.choices && opt->choice_count > 0u) {
             size_t ci = (opt->value >= 0 && (size_t)opt->value < opt->choice_count)
                             ? (size_t)opt->value
                             : 0u;
-            val = opt->choices[ci] ? opt->choices[ci] : "?";
+            val = text.choices[ci] ? text.choices[ci] : "?";
         }
-        snprintf(val_out, val_cap, "%.47s", val);
+        format_list_label_truncated(val_out, val_cap, NULL, val, 47u);
     } else {
         const char *act = (opt->action_text && opt->action_text[0])
                               ? opt->action_text
@@ -1253,7 +1272,8 @@ static const PilotUiPage *build_module_opt_list_page(void *user)
     if (opts) {
         size_t lim = (g_opt_sub_depth == 0) ? (PILOT_LIST_ITEMS_MAX - 1u) : PILOT_LIST_ITEMS_MAX;
         for (size_t k = 0; k < opt_cnt && count < lim; ++k) {
-            const char *lbl = opts[k].label ? opts[k].label : s->option_default;
+            PilotOptionText text = pilot_option_text(g_mod_names[mod_idx], &opts[k]);
+            const char *lbl = text.label ? text.label : s->option_default;
             format_list_label_truncated(g_mod_opt_labels[mod_idx][count],
                                         sizeof(g_mod_opt_labels[mod_idx][count]),
                                         NULL, lbl, PILOT_LIST_TITLE_MAX_COLS);
@@ -1266,6 +1286,7 @@ static const PilotUiPage *build_module_opt_list_page(void *user)
             } else {
                 format_option_list_value(g_mod_opt_values[mod_idx][count],
                                          sizeof(g_mod_opt_values[mod_idx][count]),
+                                         g_mod_names[mod_idx],
                                          &opts[k]);
                 g_mod_opt_comps[mod_idx][count] = (PilotUiComponent){
                     .kind = PILOT_UI_COMP_TOGGLE,
@@ -1300,6 +1321,20 @@ static const PilotUiPage *build_module_opt_list_page(void *user)
     g_mod_opt_pages[mod_idx].component_count = count;
     g_mod_opt_pages[mod_idx].user_data = (void *)(uintptr_t)mod_idx;
     return &g_mod_opt_pages[mod_idx];
+}
+
+static void pilot_refresh_language_rows(void)
+{
+    if (!g_lang_list_dirty || !g_active_page)
+        return;
+    g_active_page = resolve_page(g_active_page);
+    for (size_t i = 0; i < g_active_page->component_count && i < PILOT_LIST_ITEMS_MAX; ++i) {
+        const PilotUiComponent *row = &g_active_page->components[i];
+        g_list_strings[i] = row->label;
+        g_list_val_strings[i] = row->value;
+    }
+    g_lang_list_dirty = 0;
+    g_lang_sprites_dirty = 1;
 }
 
 static void bind_detail_page_to_layout(const PilotUiPage *page)
@@ -1844,8 +1879,27 @@ static void pilot_293_view_update_hook(void *view, uint32_t flag)
      * performed once inside the 293 view factory is enough. Keep the
      * vtable slot patched so future per-frame state tracking can be
      * re-added safely, but do not touch view state here. */
+    int refresh = (g_lang_list_dirty || g_lang_sprites_dirty) && view &&
+                  view == g_active_293_view && g_in_pilot_293 && !g_pilot_2a7_active &&
+                  !g_pilot_detail_active && g_active_page && pilot_current_group();
+    if (refresh)
+        pilot_refresh_language_rows();
     if (g_orig_view_update_293)
         g_orig_view_update_293(view, flag);
+    if (refresh) {
+        g_lang_sprites_dirty = 0;
+        if (g_orig_set_string_cstr) {
+            for (size_t i = 0; i < g_active_page->component_count && i < PILOT_LIST_ITEMS_MAX; ++i) {
+                if (g_list_item_sprites[i])
+                    g_orig_set_string_cstr(g_list_item_sprites[i],
+                                           g_list_strings[i] ? g_list_strings[i] : "");
+                if (g_list_val_sprites[i])
+                    g_orig_set_string_cstr(g_list_val_sprites[i],
+                                           g_list_val_strings[i] ? g_list_val_strings[i] : "");
+            }
+        }
+        ui_log("PILOT_UI_LANG list_refreshed");
+    }
 }
 
 static void *pilot_292_ctrl_factory_hook(void *buf, void *arg1, void *arg2,
@@ -2031,6 +2085,8 @@ static void *pilot_293_view_factory_hook(void *buf, void *arg1, void *arg2,
         (patch_got_ptr(layout_got, g_orig_layout_293,
                        (uintptr_t)g_layout_293) == PILOT_STATUS_OK);
 
+    memset(g_list_item_sprites, 0, sizeof(g_list_item_sprites));
+    memset(g_list_val_sprites, 0, sizeof(g_list_val_sprites));
     void *ret = g_orig_view_factory_293(buf, arg1, arg2, pool_idx,
                                         PILOT_LIST_SCREEN_ID);
 
@@ -2163,6 +2219,7 @@ static void pilot_2a7_apply_selection(uint32_t choice_index)
         opt->on_change(opt, opt->user);
     format_option_list_value(g_mod_opt_values[mod_idx][row_idx],
                              sizeof(g_mod_opt_values[mod_idx][row_idx]),
+                             g_mod_names[mod_idx],
                              opt);
     g_list_val_strings[row_idx] = g_mod_opt_values[mod_idx][row_idx];
     char msg[160];
@@ -2230,12 +2287,13 @@ static int pilot_handle_opt_list_click(void *ctrl, size_t row_idx)
     if (!active_opt_array(mod_idx, &opts, &opt_cnt) || row_idx >= opt_cnt)
         return 1;
     PilotUiOption *opt = &opts[row_idx];
+    PilotOptionText text = pilot_option_text(g_mod_names[mod_idx], opt);
     if (opt->kind == PILOT_UI_OPT_SUBMENU && opt->sub_options && opt->sub_count > 0u) {
         if (g_opt_sub_depth < (int)PILOT_OPT_SUB_STACK_MAX) {
             g_opt_sub_mod_idx = mod_idx;
             g_opt_sub_opts[g_opt_sub_depth] = opt->sub_options;
             g_opt_sub_counts[g_opt_sub_depth] = opt->sub_count;
-            g_opt_sub_titles[g_opt_sub_depth] = opt->label ? opt->label : "Submenu";
+            g_opt_sub_titles[g_opt_sub_depth] = text.label ? text.label : "Submenu";
             g_opt_sub_ret_item[g_opt_sub_depth] = PILOT_ITEM_ID_BASE + (uint32_t)row_idx;
             ++g_opt_sub_depth;
             (void)pilot_reopen_opt_page(ctrl, mod_idx, PILOT_ITEM_ID_BASE);
@@ -2245,7 +2303,7 @@ static int pilot_handle_opt_list_click(void *ctrl, size_t row_idx)
     if (opt->kind == PILOT_UI_OPT_BOOL) {
         uint32_t cur = opt->value ? 0u : 1u;
         if (pilot_open_2a7_picker(ctrl, mod_idx, row_idx,
-                                  opt->label ? opt->label : s->option_default,
+                                  text.label ? text.label : s->option_default,
                                   on_off_choices, 2u, cur))
             return 1;
         opt->value = opt->value ? 0 : 1;
@@ -2254,8 +2312,8 @@ static int pilot_handle_opt_list_click(void *ctrl, size_t row_idx)
                            ? (uint32_t)opt->value
                            : 0u;
         if (pilot_open_2a7_picker(ctrl, mod_idx, row_idx,
-                                  opt->label ? opt->label : s->option_default,
-                                  opt->choices, opt->choice_count, cur))
+                                  text.label ? text.label : s->option_default,
+                                  text.choices, opt->choice_count, cur))
             return 1;
         opt->value = (int32_t)(((size_t)cur + 1u) % opt->choice_count);
     } else {
@@ -2263,8 +2321,15 @@ static int pilot_handle_opt_list_click(void *ctrl, size_t row_idx)
     }
     if (opt->on_change)
         opt->on_change(opt, opt->user);
+    if (g_lang_list_dirty) {
+        pilot_refresh_language_rows();
+        if (g_active_293_view)
+            pilot_293_view_update_hook(g_active_293_view, 1u);
+        return 1;
+    }
     format_option_list_value(g_mod_opt_values[mod_idx][row_idx],
                              sizeof(g_mod_opt_values[mod_idx][row_idx]),
+                             g_mod_names[mod_idx],
                              opt);
     g_list_val_strings[row_idx] = g_mod_opt_values[mod_idx][row_idx];
 

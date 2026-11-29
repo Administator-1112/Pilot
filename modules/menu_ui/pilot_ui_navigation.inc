@@ -59,6 +59,7 @@ static void pilot_293_ctrl_enter_hook(void *ctrl, const uint32_t *source)
         g_pending_list_page = &g_pilot_root_page;
         pilot_apply_pending_list_page();
     }
+    pilot_refresh_language_rows();
     int restore = g_return_list_pending && g_return_list_page == g_active_page;
     pilot_log_list_state("enter_before", ctrl, source_id);
     if (restore) {
