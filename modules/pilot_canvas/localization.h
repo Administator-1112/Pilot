@@ -9,6 +9,7 @@ typedef struct PilotCanvasStrings {
     const char *menu_focal;
     const char *menu_status;
     const char *menu_global;
+    const char *menu_focus_distance;
 
     const char *opt_scope_mode;
     const char *opt_size;
@@ -37,6 +38,7 @@ static const PilotCanvasStrings k_canvas_strings[2] = {
         .menu_focal      = "Focal Bar",
         .menu_status     = "Status Bar",
         .menu_global     = "Display",
+        .menu_focus_distance = "Focus Distance",
         .opt_scope_mode  = "Scope Mode",
         .opt_size        = "Size",
         .opt_gamma       = "Gamma Curve",
@@ -61,6 +63,7 @@ static const PilotCanvasStrings k_canvas_strings[2] = {
         .menu_focal      = "焦段条",
         .menu_status     = "状态条",
         .menu_global     = "全局显示",
+        .menu_focus_distance = "对焦距离",
         .opt_scope_mode  = "示波器模式",
         .opt_size        = "尺寸",
         .opt_gamma       = "伽马曲线",

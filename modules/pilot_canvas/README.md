@@ -18,6 +18,7 @@
   - **RGB Wave (RGBW)**：R / G / B 叠加波形
   - **RGB Hist**：0–100 IRE 三色叠加直方图
   - **Off**：隐藏示波器
+- **对焦距离读数（快门半按触发）**：钩住 appFw 的 `osal_rcv_msg_tmo` 观察输入队列里的快门半按消息（键 `0x01F1`），半按期间读取 CP 的镜头距离字段（`0x01602BBC` / 有效位 `0x01602C30`，回退到 `0x016A4AB0`）并在取景器右上角显示 `~1.23m` / `<0.01m` / `∞`，松开半按即隐藏；固件不是 2.00 时自动跳过。
 - **色彩与校准**：支持 **Rec.709** / **S-Log3** 伽马曲线切换与 **WB Calib**（实时白平衡增益校准），顶栏同步显示当前曲线与镜头焦距。
 - **触摸与按键交互**：
   - 点击面板循环切换波形模式；
@@ -45,6 +46,7 @@
    - **Scope Mode**：`RGB Parade` / `White Wave` / `RGB Wave` / `RGB Hist` / `Off`
    - **Gamma Curve**：`Rec.709` / `S-Log3`
    - **WB Calib**：`Off` / `Auto`
+   - **Focus Distance**：`Off` / `On`（默认关闭；开启后仅在半按快门时显示）
 3. 模块日志位于 `/pilot/modules/pilot_canvas/module.log`（或 `/pilot/log.txt`）。
 
 ## 停用

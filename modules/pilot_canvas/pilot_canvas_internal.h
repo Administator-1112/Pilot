@@ -277,4 +277,11 @@ void canvas_status_widget_set_locked(int locked);
 int  canvas_status_widget_is_locked(void);
 void canvas_status_widget_tick(void);
 
+void canvas_focus_distance_widget_init(void);
+void canvas_focus_distance_widget_set_enabled(int enabled, int invalidate);
+int  canvas_focus_distance_widget_is_enabled(void);
+void canvas_focus_distance_widget_tick(void);
+int  canvas_install_shutter_input(void);
+int  canvas_shutter_half_held(void);
+
 #endif

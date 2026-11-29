@@ -19,6 +19,7 @@ static void *worker(void *arg)
     canvas_scope_widget_init();
     canvas_focal_widget_init();
     canvas_status_widget_init();
+    canvas_focus_distance_widget_init();
     canvas_config_load();
     (void)pilot_canvas_probe_v1();
     (void)canvas_install_touch_hook();
@@ -32,6 +33,8 @@ static void *worker(void *arg)
     for (;;) {
         canvas_scope_widget_tick_label();
         canvas_focal_widget_tick();
+        if ((tick % 2u) == 0u)
+            canvas_focus_distance_widget_tick();
         if ((tick % 3u) == 0u)
             canvas_scope_widget_tick_opd();
         if ((tick % 30u) == 0u)

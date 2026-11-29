@@ -610,6 +610,13 @@ static PilotUiOption g_sub_global_opts[] = {
     },
 };
 
+static void on_focus_distance_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    canvas_focus_distance_widget_set_enabled(opt->value != 0, 1);
+    canvas_config_mark_dirty();
+}
+
 static PilotUiOption g_scope_options[] = {
     {
         .label       = "示波器",
@@ -640,6 +647,13 @@ static PilotUiOption g_scope_options[] = {
         .kind        = PILOT_UI_OPT_SUBMENU,
         .sub_options = g_sub_global_opts,
         .sub_count   = sizeof(g_sub_global_opts) / sizeof(g_sub_global_opts[0]),
+    },
+    {
+        .label        = "对焦距离",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .choices      = k_onoff_choices,
+        .choice_count = 2,
+        .on_change    = on_focus_distance_opt,
     },
 };
 
@@ -808,6 +822,7 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
     int apply_status_en   = -1;
     int apply_status_sz   = -1;
     int apply_status_lock = -1;
+    int apply_focus_distance = -1;
     pthread_mutex_lock(&g_scope_lock);
     if (strcmp(key, "mode") == 0 && v >= 0 && v < SCOPE_MODE_COUNT) {
         g_scope_mode = v;
@@ -833,6 +848,9 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
     } else if (strcmp(key, "status_lock") == 0) {
         apply_status_lock = v ? 1 : 0;
         g_sub_status_opts[2].value = apply_status_lock;
+    } else if (strcmp(key, "focus_distance") == 0) {
+        apply_focus_distance = v ? 1 : 0;
+        g_scope_options[5].value = apply_focus_distance;
     } else if (strcmp(key, "gamma") == 0 && v >= 0 && v < SCOPE_GAMMA_COUNT) {
         g_scope_gamma = v;
         g_sub_scope_opts[2].value = v;
@@ -860,6 +878,8 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         canvas_status_widget_set_size(apply_status_sz, 0);
     if (apply_status_lock >= 0)
         canvas_status_widget_set_locked(apply_status_lock);
+    if (apply_focus_distance >= 0)
+        canvas_focus_distance_widget_set_enabled(apply_focus_distance, 0);
     if (apply_always >= 0)
         canvas_set_always_on(apply_always);
     if (apply_scope_lock >= 0 && g_scope_panel)
@@ -883,9 +903,10 @@ static int scope_on_cfg_save(PilotPanel *panel, char *buf, size_t cap)
     int se  = canvas_status_widget_is_enabled();
     int stz = canvas_status_widget_get_size();
     int stl = canvas_status_widget_is_locked();
+    int fd = canvas_focus_distance_widget_is_enabled();
     return snprintf(buf, cap,
-                    "mode=%d\nscope_size=%d\nfc=%d\nfocal=%d\nfocal_lock=%d\nstatus=%d\nstatus_size=%d\nstatus_lock=%d\ngamma=%d\nwb=%d\ndisp_sep=%d\nscope_lock=%d\n",
-                    m, ssz, fc, fm, fl, se, stz, stl, g, w, ds, sl);
+                    "mode=%d\nscope_size=%d\nfc=%d\nfocal=%d\nfocal_lock=%d\nstatus=%d\nstatus_size=%d\nstatus_lock=%d\ngamma=%d\nwb=%d\ndisp_sep=%d\nscope_lock=%d\nfocus_distance=%d\n",
+                    m, ssz, fc, fm, fl, se, stz, stl, g, w, ds, sl, fd);
 }
 
 void canvas_scope_widget_init(void)
@@ -929,6 +950,8 @@ void canvas_scope_widget_init(void)
     g_scope_options[2].label = cs->menu_focal;
     g_scope_options[3].label = cs->menu_status;
     g_scope_options[4].label = cs->menu_global;
+    g_scope_options[5].label = cs->menu_focus_distance;
+    g_scope_options[5].choices = cs->onoff_choices;
 
     g_sub_scope_opts[0].label   = cs->opt_scope_mode;
     g_sub_scope_opts[0].choices = cs->mode_choices;
