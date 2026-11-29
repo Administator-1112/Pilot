@@ -9,7 +9,7 @@
     <td width="33%"><img width="100%" alt="对焦与状态组件" src="assets/focal_widget.png" /></td>
   </tr>
   <tr>
-    <td colspan="3" align="center"><img width="60%" alt="对焦距离读数（快门半按，右上角 ~0.40m）" src="assets/focus_distance.png" /></td>
+    <td colspan="3" align="center"><img height="300" alt="对焦距离读数（快门半按，右上角 ~0.40m）" src="assets/focus_distance.png" /></td>
   </tr>
 </table>
 
