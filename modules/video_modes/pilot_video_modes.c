@@ -13,9 +13,8 @@
  *   - Single config.txt ("mode=0|1|2|3|4|5"), single worker thread (zero CP DMA race)
  *   - Native 0x260 Processing Dialog during hot-switch
  *   - Dynamic native Movie File Format menu text overrides via pilot_menu_ui
- *   - Automatic appFw pipeline reload: seq 0xCA (sequence_set_movie_format)
- *     + seq 0x32F (sequence_dummy_request_display_output_update), with 1.8s
- *     boot-settle wait so booting directly into Video mode refreshes cleanly.
+ *   - Automatic appFw pipeline reload: movie format (0xCA), display setup
+ *     (0x32E for 4K and 5.76K OpenGate), and display output update (0x32F).
  */
 
 #define _GNU_SOURCE
@@ -87,14 +86,18 @@ static const char *const kModeNames[VMODE_COUNT] = {
 #define APPFW_SET_REQ_SYSMODE_OFF   0x2D89DD4ULL
 #define APPFW_SEQ_SET_MOVIE_FMT_OFF 0x33164ACULL
 #define APPFW_SEQ_MODE_TRANS_OFF    0x32E193CULL
+#define APPFW_SEQ_DISP_SETUP_OFF    0x33B6168ULL
 #define APPFW_SEQ_DISP_UPDATE_OFF   0x33CDE20ULL
 #define APPFW_REQ_DISP_SETUP_OFF    0x2D0ABECULL
+#define APPFW_PANEL_OUT_PENDING_OFF 0x34B8534ULL
 #define APPFW_ENTER_REC_MOVIE_OFF   0x34096ECULL /* outer sequence_mode_transition (0x25) */
 #define CP_VDF_DEV_LCD_DIRTY_VA     0x01214752ULL /* CP_VDF_DEV_LCD_BASE(0x01214658) + 0xFA */
-#define APPFW_SEQ_IS_RUNNING_OFF    0x32C7694ULL
+/* Native lookup checks both the running slot and the queue under their lock. */
+#define APPFW_SEQ_FIND_PENDING_OFF  0x328BA30ULL
 #define APPFW_SYSMODE_OFF           0x8D2E298ULL /* u32: 2=REC_STILL, 3=REC_MOVIE, 4=PLAY_STILL */
 #define APPFW_SEQ_ID_MODE_TRANS     0x25u
 #define APPFW_SEQ_ID_MOVIE_FMT      0xCAu
+#define APPFW_SEQ_ID_DISP_SETUP     0x32Eu
 #define APPFW_SEQ_ID_DISP_UPDATE    0x32Fu
 #define APPFW_SEQ_ID_PS_START       0x38u /* sequence_req_start_power_save_for_movie_menu */
 #define APPFW_SEQ_ID_PS_END         0x39u /* sequence_req_end_power_save_for_movie_menu */
@@ -115,6 +118,7 @@ static int g_desired_mode  = VMODE_STOCK;
 static int g_applied_mode  = VMODE_STOCK;
 static volatile int g_in_vmod_switch = 0;
 
+typedef void *(*find_pending_seq_fn)(void *mgr, u32 seq_id);
 typedef void (*enter_rec_movie_fn)(void *seq_obj);
 static enter_rec_movie_fn g_orig_enter_rec_movie = 0;
 static int g_enter_hook_armed = 0;
@@ -201,12 +205,11 @@ static void wait_appfw_settle(const PilotApi *api, u32 settle_ms) {
     u64 appfw = pm_find_so_base("appFw.so");
     if (appfw) {
         typedef void *(*get_seq_mgr_fn)(void);
-        typedef int   (*is_running_fn)(void *mgr, u32 seq_id);
         get_seq_mgr_fn get_mgr = (get_seq_mgr_fn)(uintptr_t)(appfw + APPFW_GET_SEQ_MGR_OFF);
-        is_running_fn  is_run  = (is_running_fn)(uintptr_t)(appfw + APPFW_SEQ_IS_RUNNING_OFF);
+        find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
         void *mgr = get_mgr();
         if (mgr) {
-            for (u32 w = 0; w < 60u && is_run(mgr, APPFW_SEQ_ID_MOVIE_FMT); ++w)
+            for (u32 w = 0; w < 60u && find_pending(mgr, APPFW_SEQ_ID_MOVIE_FMT); ++w)
                 usleep(50000);
         }
     }
@@ -331,11 +334,10 @@ static void run_appfw_seq(const PilotApi *api, u32 seq_id) {
     if (!appfw) return;
     typedef void *(*get_seq_mgr_fn)(void);
     typedef void  (*start_seq_fn)(void *mgr, u32 seq_id, void *arg);
-    typedef int   (*is_running_fn)(void *mgr, u32 seq_id);
 
     get_seq_mgr_fn get_mgr = (get_seq_mgr_fn)(uintptr_t)(appfw + APPFW_GET_SEQ_MGR_OFF);
     start_seq_fn   start_s = (start_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_SET_MOVIE_FMT_OFF);
-    is_running_fn  is_run  = (is_running_fn)(uintptr_t)(appfw + APPFW_SEQ_IS_RUNNING_OFF);
+    find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
 
     void *mgr = get_mgr();
     if (!mgr) return;
@@ -344,7 +346,7 @@ static void run_appfw_seq(const PilotApi *api, u32 seq_id) {
     clock_gettime(CLOCK_MONOTONIC, &t0);
     start_s(mgr, seq_id, 0);
     usleep(30000);
-    for (u32 w = 0; w < 60u && is_run(mgr, seq_id); ++w)
+    for (u32 w = 0; w < 60u && find_pending(mgr, seq_id); ++w)
         usleep(30000);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     long ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
@@ -363,12 +365,11 @@ static int run_mode_transition(const PilotApi *api, u32 target_sysmode) {
     typedef void *(*get_seq_mgr_fn)(void);
     typedef void  (*set_req_sysmode_fn)(u32 sysmode, u32 option);
     typedef void  (*start_mt_fn)(void *mgr, u32 seq_id, const void *done_cond, u32 flag);
-    typedef int   (*is_running_fn)(void *mgr, u32 seq_id);
 
     get_seq_mgr_fn     get_mgr     = (get_seq_mgr_fn)(uintptr_t)(appfw + APPFW_GET_SEQ_MGR_OFF);
     set_req_sysmode_fn set_sysmode = (set_req_sysmode_fn)(uintptr_t)(appfw + APPFW_SET_REQ_SYSMODE_OFF);
     start_mt_fn        start_mt    = (start_mt_fn)(uintptr_t)(appfw + APPFW_SEQ_MODE_TRANS_OFF);
-    is_running_fn      is_run      = (is_running_fn)(uintptr_t)(appfw + APPFW_SEQ_IS_RUNNING_OFF);
+    find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
 
     void *mgr = get_mgr();
     if (!mgr) return 0;
@@ -380,9 +381,9 @@ static int run_mode_transition(const PilotApi *api, u32 target_sysmode) {
     start_mt(mgr, APPFW_SEQ_ID_MODE_TRANS, &done_cond, 1u);
     usleep(50000);
     u32 w = 0;
-    for (w = 0; w < 100u && is_run(mgr, APPFW_SEQ_ID_MODE_TRANS); ++w)
+    for (w = 0; w < 100u && find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS); ++w)
         usleep(30000);
-    int still_running = is_run(mgr, APPFW_SEQ_ID_MODE_TRANS);
+    int still_running = find_pending(mgr, APPFW_SEQ_ID_MODE_TRANS) != NULL;
     clock_gettime(CLOCK_MONOTONIC, &t1);
     long ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
 
@@ -394,65 +395,104 @@ static int run_mode_transition(const PilotApi *api, u32 target_sysmode) {
     return (!still_running && cur_sm == target_sysmode);
 }
 
-/* --- Native appFw pipeline reload (0xCA + 0x32F) --- */
-static void reload_movie_pipeline(const PilotApi *api, int is_boot) {
+/* These start functions enqueue synchronously. The lookup only observes queue state. */
+static int wait_appfw_reload_stage(const PilotApi *api, find_pending_seq_fn find_pending,
+                                   void *mgr, u32 seq_id) {
+    unsigned waited_ms = 0;
+    while (waited_ms < 2500u && find_pending(mgr, seq_id)) {
+        usleep(10000);
+        waited_ms += 10u;
+    }
+    int idle = find_pending(mgr, seq_id) == NULL;
+    char line[96];
+    snprintf(line, sizeof(line), "VMOD_RELOAD_STAGE seq=0x%x idle=%d wait_ms=%u",
+             seq_id, idle, waited_ms);
+    pm_emit_log(api, line);
+    return idle;
+}
+
+/* SET_PANEL_OUT increments this count before sending to CP. The matching
+ * completion handler decrements it. The stock getter takes the same lock. */
+static int wait_panel_output_complete(const PilotApi *api, u64 appfw) {
+    typedef void (*get_pending_fn)(const void *unused, u32 *pending);
+    get_pending_fn get_pending = (get_pending_fn)(uintptr_t)(appfw + APPFW_PANEL_OUT_PENDING_OFF);
+    u32 pending = 0;
+    get_pending(NULL, &pending);
+    u32 initial = pending;
+    unsigned waited_ms = 0;
+    while (pending != 0 && waited_ms < 2500u) {
+        usleep(10000);
+        waited_ms += 10u;
+        get_pending(NULL, &pending);
+    }
+
+    char line[112];
+    snprintf(line, sizeof(line), "VMOD_PANEL_OUT pending_initial=%u pending_final=%u wait_ms=%u",
+             initial, pending, waited_ms);
+    pm_emit_log(api, line);
+    return pending == 0;
+}
+
+static int reload_movie_pipeline(const PilotApi *api, int mode, int is_boot) {
     u64 appfw = pm_find_so_base("appFw.so");
     if (!appfw) {
         pm_emit_log(api, "VMOD_RELOAD skip=NO_APPFW");
-        return;
+        return 0;
     }
 
     typedef void *(*get_seq_mgr_fn)(void);
-    typedef void  (*start_seq_fn)(void *mgr, u32 seq_id, void *arg);
-    typedef void  (*start_disp_fn)(void *mgr, u32 seq_id, void *arg, u32 flag);
-    typedef int   (*is_running_fn)(void *mgr, u32 seq_id);
+    typedef void (*start_seq_fn)(void *mgr, u32 seq_id, void *arg);
+    typedef void (*start_disp_fn)(void *mgr, u32 seq_id, const void *arg, u32 flag);
 
     get_seq_mgr_fn get_mgr = (get_seq_mgr_fn)(uintptr_t)(appfw + APPFW_GET_SEQ_MGR_OFF);
-    start_seq_fn   start_s = (start_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_SET_MOVIE_FMT_OFF);
-    start_disp_fn  start_d = (start_disp_fn)(uintptr_t)(appfw + APPFW_SEQ_DISP_UPDATE_OFF);
-    is_running_fn  is_run  = (is_running_fn)(uintptr_t)(appfw + APPFW_SEQ_IS_RUNNING_OFF);
+    start_seq_fn start_movie = (start_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_SET_MOVIE_FMT_OFF);
+    start_disp_fn start_setup = (start_disp_fn)(uintptr_t)(appfw + APPFW_SEQ_DISP_SETUP_OFF);
+    start_disp_fn start_update = (start_disp_fn)(uintptr_t)(appfw + APPFW_SEQ_DISP_UPDATE_OFF);
+    find_pending_seq_fn find_pending = (find_pending_seq_fn)(uintptr_t)(appfw + APPFW_SEQ_FIND_PENDING_OFF);
 
     void *mgr = get_mgr();
     if (!mgr) {
         pm_emit_log(api, "VMOD_RELOAD skip=NO_SEQ_MGR");
-        return;
+        return 0;
     }
 
-    /* Fire 0xCA immediately after live CP DMA patch (0ms gap -> no debayer glitch).
-     * On boot/wake, if appFw was still busy and dropped 0xCA (ca_ms < 100ms),
-     * retry once after 400ms so VDF surface always rebuilds cleanly (no bottom 1/4 block). */
-    long ca_ms = 0;
-    int tries = 0;
-    int max_tries = is_boot ? 2 : 1;
-    for (tries = 1; tries <= max_tries; ++tries) {
-        struct timespec c0, c1;
-        clock_gettime(CLOCK_MONOTONIC, &c0);
-        start_s(mgr, APPFW_SEQ_ID_MOVIE_FMT, 0);
-        usleep(50000);
-        for (u32 w = 0; w < 50u && is_run(mgr, APPFW_SEQ_ID_MOVIE_FMT); ++w)
-            usleep(50000);
-        clock_gettime(CLOCK_MONOTONIC, &c1);
-        ca_ms = (c1.tv_sec - c0.tv_sec) * 1000L + (c1.tv_nsec - c0.tv_nsec) / 1000000L;
-        if (ca_ms >= 100L || tries >= max_tries)
-            break;
-        usleep(400000);
-    }
-
-    struct timespec d0, d1;
-    clock_gettime(CLOCK_MONOTONIC, &d0);
-    start_d(mgr, APPFW_SEQ_ID_DISP_UPDATE, 0, 1u);
-    usleep(50000);
-    for (u32 w = 0; w < 30u && is_run(mgr, APPFW_SEQ_ID_DISP_UPDATE); ++w)
-        usleep(50000);
-    clock_gettime(CLOCK_MONOTONIC, &d1);
-    long disp_ms = (d1.tv_sec - d0.tv_sec) * 1000L + (d1.tv_nsec - d0.tv_nsec) / 1000000L;
-
-    char line[160];
-    snprintf(line, sizeof(line), "VMOD_RELOAD seq=0xca+0x32f boot=%d tries=%d ca_ms=%ld disp_ms=%ld run=%d/%d",
-             is_boot, tries, ca_ms, disp_ms,
-             is_run(mgr, APPFW_SEQ_ID_MOVIE_FMT) ? 1 : 0,
-             is_run(mgr, APPFW_SEQ_ID_DISP_UPDATE) ? 1 : 0);
+    char line[96];
+    u32 sysmode = read_appfw_sysmode(api);
+    int rebuild_lcd = mode == VMODE_OG4K || mode == VMODE_OG57K;
+    snprintf(line, sizeof(line), "VMOD_RELOAD mode=%d boot=%d sysmode=%u lcd=%d",
+             mode, is_boot, sysmode, rebuild_lcd);
     pm_emit_log(api, line);
+
+    start_movie(mgr, APPFW_SEQ_ID_MOVIE_FMT, NULL);
+    if (!wait_appfw_reload_stage(api, find_pending, mgr, APPFW_SEQ_ID_MOVIE_FMT))
+        return 0;
+
+    rebuild_lcd = rebuild_lcd && read_appfw_sysmode(api) == 3u;
+    if (rebuild_lcd) {
+        /* Match the native request dispatcher's zero-valued setup argument. */
+        const u8 setup_arg = 0;
+        start_setup(mgr, APPFW_SEQ_ID_DISP_SETUP, &setup_arg, 1u);
+        if (!wait_appfw_reload_stage(api, find_pending, mgr, APPFW_SEQ_ID_DISP_SETUP) ||
+            !wait_panel_output_complete(api, appfw))
+            return 0;
+        /* Invalidate the LCD layout after CP finishes changing panel output so
+         * the refresh is applied to the active output. */
+        if (!mark_cp_vdf_lcd_dirty(api)) {
+            pm_emit_log(api, "VMOD_LCD_REBUILD result=DIRTY_WRITE_FAIL");
+            return 0;
+        }
+    }
+
+    start_update(mgr, APPFW_SEQ_ID_DISP_UPDATE, NULL, 1u);
+    int idle = wait_appfw_reload_stage(api, find_pending, mgr, APPFW_SEQ_ID_DISP_UPDATE);
+    if (rebuild_lcd) {
+        u8 dirty = 0xff;
+        PilotStatus rc = api->cp_mem->read(CP_VDF_DEV_LCD_DIRTY_VA, &dirty, sizeof(dirty));
+        snprintf(line, sizeof(line), "VMOD_LCD_REBUILD update_idle=%d dirty_rc=%d dirty=%u",
+                 idle, (int)rc, (unsigned)dirty);
+        pm_emit_log(api, line);
+    }
+    return idle;
 }
 
 /* =========================================================================
@@ -1474,29 +1514,32 @@ static int switch_mode(const PilotApi *api, int from_mode, int to_mode, int is_b
 
     if (did_ps)
         run_appfw_seq(api, APPFW_SEQ_ID_PS_END);
+    int movie_ready = 1;
     if (did_mt_pb) {
         g_in_vmod_switch = 1;
-        (void)run_mode_transition(api, 3u);
+        movie_ready = run_mode_transition(api, 3u);
         g_in_vmod_switch = 0;
     }
 
-    /* 3. Update native File Format menu labels & reload AP + CP pipeline */
+    int reload_ok = 0;
     if (ok) {
         update_format_labels(to_mode);
-        reload_movie_pipeline(api, is_boot);
+        reload_ok = movie_ready && reload_movie_pipeline(api, to_mode, is_boot);
     }
 
     clock_gettime(CLOCK_MONOTONIC, &t1);
     long ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
 
     char line[160];
-    snprintf(line, sizeof(line), "VMOD_SWITCH %s -> %s ok=%d ms=%ld",
-             kModeNames[from_mode], kModeNames[to_mode], ok, ms);
+    snprintf(line, sizeof(line), "VMOD_SWITCH %s -> %s ok=%d reload=%d ms=%ld",
+             kModeNames[from_mode], kModeNames[to_mode], ok, reload_ok, ms);
     pm_emit_log(api, line);
 
     char toast[96];
-    if (ok)
+    if (ok && reload_ok)
         snprintf(toast, sizeof(toast), "Video Mode: %s", kModeNames[to_mode]);
+    else if (ok)
+        snprintf(toast, sizeof(toast), "Video Mode reload err (%s)", kModeNames[to_mode]);
     else
         snprintf(toast, sizeof(toast), "Video Mode err (%s)", kModeNames[to_mode]);
     show_toast(toast, 4000u);
@@ -1681,6 +1724,7 @@ static void *vmode_worker(void *unused) {
             (void)pm_cp_wait_nonzero_u16(api, CP_IDX3_VA, 16u, 50u, 50u);
             wait_appfw_settle(api, 0u);
             int ok = 0;
+            int movie_ready = 1;
             if (cur == VMODE_OG2K) {
                 ok = run_og2k(api, 1);
             } else if (cur == VMODE_6K) {
@@ -1701,8 +1745,11 @@ static void *vmode_worker(void *unused) {
                 }
                 if (!busy)
                     ok = run_al_og(api, cur == VMODE_OG4K, 1);
-                if (did_mt_pb)
-                    (void)run_mode_transition(api, 3u);
+                if (did_mt_pb) {
+                    g_in_vmod_switch = 1;
+                    movie_ready = run_mode_transition(api, 3u);
+                    g_in_vmod_switch = 0;
+                }
                 if (!ok) {
                     revert_al_early_ap(api, cur == VMODE_OG4K);
                     update_format_labels(VMODE_STOCK);
@@ -1714,12 +1761,13 @@ static void *vmode_worker(void *unused) {
                     pthread_mutex_unlock(&g_state_lock);
                 }
             }
+            int reload_ok = 0;
             if (ok) {
                 update_format_labels(cur);
-                reload_movie_pipeline(api, 1);
+                reload_ok = movie_ready && reload_movie_pipeline(api, cur, 1);
             }
-            snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s ok=%d",
-                     kModeNames[cur], ok);
+            snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s ok=%d reload=%d",
+                     kModeNames[cur], ok, reload_ok);
             pm_emit_log(api, line);
             continue;
         }
@@ -1765,10 +1813,8 @@ PilotStatus pilot_module_init(const PilotApi *api) {
     save_config_mode(api, saved);
     update_format_labels(saved);
 
-    /* Apply AP libmpr.so (+ AVCAM) geometry IMMEDIATELY at module init — BEFORE
-     * appFw finishes building the initial boot LiveView display layout — matching
-     * the warm-wake state where libmpr.so is already 1920x1280 and 0xCA+0x32F
-     * enters full 3:2 cleanly without a bottom 1/4 solid color bar. */
+    /* The larger OpenGate modes change AP and AV-CAM together with CP
+     * in the worker's mode transition. */
     if (saved == VMODE_OG2K) {
         const char *eap = apply_og2k_ap(1);
         const char *eav = apply_og2k_avcam(api, 1);
@@ -1779,18 +1825,6 @@ PilotStatus pilot_module_init(const PilotApi *api) {
         const char *eap = apply_6k_ap(1);
         char emsg[96];
         snprintf(emsg, sizeof(emsg), "VMOD_EARLY_INIT mode=2 ap=%s", eap);
-        pm_emit_log(api, emsg);
-    } else if (saved == VMODE_OG4K || saved == VMODE_OG57K) {
-        u32 wm = 0, sm = 0, wa = 0, sa = 0;
-        int is_4k = (saved == VMODE_OG4K);
-        const char *eap = apply_al_libmpr_items(is_4k ? AL6K_4K_LIBMPR : AL6K_57K_LIBMPR,
-                                                is_4k ? AL6K_4K_LIBMPR_COUNT : AL6K_57K_LIBMPR_COUNT,
-                                                1, &wm, &sm);
-        const char *eav = apply_al_avcam_items(is_4k ? AL6K_4K_AVCAM : AL6K_57K_AVCAM,
-                                               is_4k ? AL6K_4K_AVCAM_COUNT : AL6K_57K_AVCAM_COUNT,
-                                               1, &wa, &sa);
-        char emsg[96];
-        snprintf(emsg, sizeof(emsg), "VMOD_EARLY_INIT mode=%d ap=%s av=%s", saved, eap, eav);
         pm_emit_log(api, emsg);
     }
 
