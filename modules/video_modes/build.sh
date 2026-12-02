@@ -14,10 +14,12 @@ LIBS=(-l:libpthread.so.0 -l:libdl.so.2 -l:libc.so.6 -lgcc)
 
 "$CC" "${COMMON[@]}" -I "$ROOT/patch" -I "$ROOT/sdk" -I "$ROOT/modules/menu_ui" \
     -c "$MOD/pilot_video_modes.c" -o "$TMP/pilot_video_modes.o"
+"$CC" "${COMMON[@]}" -I "$ROOT/patch" -I "$ROOT/sdk" \
+    -c "$MOD/video_mode_patches.c" -o "$TMP/video_mode_patches.o"
 
 mkdir -p "$(dirname "$OUT")"
 "$CC" "${LINK[@]}" -Wl,-soname,pilot_video_modes.so \
-    -o "$OUT" "$TMP/pilot_video_modes.o" "${LIBS[@]}"
+    -o "$OUT" "$TMP/pilot_video_modes.o" "$TMP/video_mode_patches.o" "${LIBS[@]}"
 
 ELF_HEADER="$(readelf -h "$OUT")"
 ELF_DYNAMIC="$(readelf -d "$OUT")"

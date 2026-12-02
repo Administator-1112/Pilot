@@ -4,10 +4,10 @@
 
 - **Stock**：原厂默认模式
 - **2K OpenGate**：在 HD 24–60p 档位输出 `1920×1280` 3:2 OpenGate
-- **6K 420 (24-50p)**：在 XAVC HS 4K 24p/25p/30p/50p 档位输出 `5760×3240`
+- **6K 420 (24/50p)**：在 XAVC HS 4K 4:2:0 10-bit 档位输出 `5760×3240`，NTSC 为 24p，PAL 为 50p
 - **1080p (6K OS)**：在 HD 24–60p 档位启用 `5952×3348` 全读出超采至 1080p
-- **4K OpenGate**：在 XAVC HS 4K 24p/25p 档位输出 3840×2560 3:2 OpenGate
-- **5.76K OpenGate**：在 XAVC HS 4K 24p/25p 档位输出 5760×3840 3:2 OpenGate
+- **4K OpenGate**：输出 `3840×2560`。NTSC 为 HS / S / S-I 4K 24p，PAL 为 HS 4K 50p 或 S / S-I 4K 25p、50p
+- **5.76K OpenGate**：输出 `5760×3840`。NTSC 为 HS / S / S-I 4K 24p，PAL 为 S / S-I 4K 25p
 
 ![Video Mode 菜单](assets/videoMode_menu.png)
 
@@ -29,6 +29,8 @@
 1. 打开 **设置 → 操作自定义 → Pilot → pilot_video_modes.so**。
 2. 在 **Video Mode** 中选择目标模式，切换过程会弹出提示框并自动重载管线与相机菜单格式名称，配置会持久保存在模块目录 `config.txt` 中。
 3. 模块日志位于 `/pilot/modules/pilot_video_modes/module.log`（或 `/pilot/log.txt`）。
+
+切换时会保留目标模式支持的录像设置。已有设置不兼容时，模块会在重载前更新相机的文件格式或帧率。进入 6K 4:2:0 时，NTSC 选用 24p，PAL 选用 50p。需要调整码率时，分别选用 30M 和 45M。切回 Stock 会恢复原厂菜单选项，切换时选中的录像设置仍会保留。
 
 ## 停用
 
