@@ -1,0 +1,54 @@
+{
+  "schema": "pilot.cp-target.v1",
+  "target_id": "a6700_fw200",
+  "model": "Sony ILCE-6700",
+  "firmware": "2.00",
+  "cp_image_sha256": "61b7fe5c0ce227ea865d799b81fe77ae359b7c5dcd39d13c9c2241d9cad23559",
+  "cp_base_va": "0x00108000",
+  "uipc_v4": {
+    "hook_site_va": "0x004A7E52",
+    "handler_va": "0x00C12D68",
+    "status_slot_va": "0x00C12FA0",
+    "scratch_va": "0x00C12FC0",
+    "scratch_size": 64,
+    "trigger_site_va": "0x004A7E7A",
+    "trigger_orig_hex": "2df18aee",
+    "trigger_callee_va": "0x005D5B90",
+    "trigger_callee_is_thumb": false,
+    "trigger_resume_va": "0x004A7E7E"
+  },
+  "rodata_unlock": {
+    "enabled": true,
+    "stub_va": "0x00C12FC0",
+    "l1_start_va": "0x01AD4034",
+    "l1_count": 3,
+    "clear_mask": "0x00000010",
+    "expected_before": ["0x00D18C1E", "0x00E18C1E", "0x00F18C1E"],
+    "expected_after": ["0x00D18C0E", "0x00E18C0E", "0x00F18C0E"],
+    "note": "Clears XN bit (bit 4) on L1[13..15] covering 0x00D00000..0x00FFFFFF (3 MiB .rodata)."
+  },
+  "code_caves": [
+    {
+      "name": "dmm_test_and_cli",
+      "start_va": "0x005965E4",
+      "end_va": "0x0059743C",
+      "requires_rodata_unlock": false,
+      "note": "Audited dead [DMM] Test No.51..68 + dmm_* UART CLI handlers (3672 B, native .text XN=0)."
+    },
+    {
+      "name": "rodata_dmm_cli_strings",
+      "start_va": "0x00FC9860",
+      "end_va": "0x00FC9A70",
+      "requires_rodata_unlock": true,
+      "note": "Audited dead dmm_* UART CLI string table in .rodata (528 B, 0 movw/movt refs, only dead .data CLI table 0x011C6CB8..0x011C6D70)."
+    }
+  ],
+  "state_caves": [
+    {
+      "name": "bss_tail_pool",
+      "start_va": "0x01AC1000",
+      "end_va": "0x01ACD700",
+      "note": "Audited 50944 B unreferenced .bss tail; keeps legacy 0x01ABD800..0x01ABDD30 untouched."
+    }
+  ]
+}

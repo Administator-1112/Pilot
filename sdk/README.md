@@ -37,3 +37,19 @@ Run the standalone host test from the repository root:
 cc -std=c11 -Wall -Wextra -Werror -I sdk -I patch sdk/tests/test_config_compat.c -o /tmp/pilot-config-test
 /tmp/pilot-config-test
 ```
+
+# CP Memory Cave Allocator
+
+Header-only cross-DSO CP code & state cave manager built directly on top of `PilotApi->cp_mem` (`read` + `patch`) without modifying `pilot.so`:
+
+- Include `pilot_cpmem_alloc.h` and a generated camera target header (e.g. `cp_target_a6700_fw200.h`) generated from `sdk/cp_targets/*.json` via `python sdk/cp_targets/gen_cp_target.py`.
+- Uses intra-DSO `pthread_mutex_t`, cross-DSO `flock("/tmp_wbshd/pilot/cp_alloc.lock")`, and CAS `patch(expected -> new)` headers (`[magic='CPAL', total_size, tag, state]`) to allocate non-overlapping CP code/state blocks across independent modules.
+- When allocating in a `.rodata` code cave marked `requires_rodata_unlock`, it automatically clears the ARMv7 MMU L1 `XN` bit once at runtime on the CP side via the target's `uipc_scratch_va` + `trigger_site_va`.
+
+Run the CP allocator tests from the repository root:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -I sdk -I patch sdk/tests/test_cpmem_alloc.c -o /tmp/pilot-cpmem-test -pthread
+/tmp/pilot-cpmem-test
+python sdk/tests/test_rodata_unlock_unicorn.py
+```
