@@ -1,0 +1,29 @@
+# pilot_sdb (Sony Debug Bridge)
+
+A Pilot module for Sony A6700 that brings up Wi-Fi (`wlan0`) silently at boot and runs a lightweight TCP debug server on port `5555`.
+
+![Pilot SDB Example](Pilot_SDB_ample.png)
+
+> [!WARNING]
+> **Security Notice**: Port `5555` exposes an unauthenticated plaintext TCP debug server with remote shell execution and SD card read/write access. **Use only on a trusted private LAN or dedicated debugging hotspot.** Do not enable this module on public or untrusted Wi-Fi networks.
+
+## Features
+- **Auto Wi-Fi Bring-up**: Invokes `libWlanResource.so` (`startWlan(0, 0, 0)`), starts `wpa_supplicant`, and runs `dhcpcd` without needing camera menu / WPS prompts.
+- **UI Status**: Displays `<SSID> | <IP>:5555` in the Pilot module description.
+- **Remote Shell**: Execute non-destructive shell commands (`SHELL <cmd>`), blocking dangerous commands (`rm`, `rmdir`, `unlink`, `dd`, `mkfs`, etc.).
+- **Direct SD Card I/O (`Fsys`)**: `GET` / `PUT` with `sd:/...` paths read and write directly to the SD card via `Fsys_Open` / `Fsys_Read` / `Fsys_Write` / `Fsys_Flush` / `Fsys_Close`.
+
+## Configuration
+Create `wifi.conf` inside `pilot/modules/pilot_sdb/` on the SD card:
+```ini
+ssid=YOUR_WIFI_SSID
+psk=YOUR_WIFI_PASSWORD
+```
+
+## Client Usage (`tools/sdb.py`)
+```bash
+python tools/sdb.py <camera_ip> ping
+python tools/sdb.py <camera_ip> shell "df -h"
+python tools/sdb.py <camera_ip> pull sd:/pilot/log.txt log.txt
+python tools/sdb.py <camera_ip> push local.so sd:/pilot/local.so
+```
