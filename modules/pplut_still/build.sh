@@ -14,10 +14,12 @@ LIBS=(-l:libpthread.so.0 -l:libdl.so.2 -l:libc.so.6 -lgcc)
 
 "$CC" "${COMMON[@]}" -I "$ROOT/patch" -I "$ROOT/sdk" -I "$ROOT/modules/menu_ui" \
     -c "$MOD/pilot_pplut_still.c" -o "$TMP/pilot_pplut_still.o"
+"$CC" "${COMMON[@]}" -I "$ROOT/patch" -I "$ROOT/sdk" \
+    -c "$MOD/cp_still_image.c" -o "$TMP/cp_still_image.o"
 
 mkdir -p "$(dirname "$OUT")"
 "$CC" "${LINK[@]}" -Wl,-soname,pilot_pplut_still.so \
-    -o "$OUT" "$TMP/pilot_pplut_still.o" "${LIBS[@]}"
+    -o "$OUT" "$TMP/pilot_pplut_still.o" "$TMP/cp_still_image.o" "${LIBS[@]}"
 
 ELF_HEADER="$(readelf -h "$OUT")"
 ELF_DYNAMIC="$(readelf -d "$OUT")"

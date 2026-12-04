@@ -13,9 +13,7 @@
 #include "pilot_mod_util.h"
 #include "pilot_compat.h"
 #include "pilot_ui.h"
-#include "cp_tanzaku_stub.h"
-#include "cp_cc_route.h"
-#include "cp_lv_stub.h"
+#include "cp_still_image.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -105,7 +103,6 @@ static const struct cp_patch_item kCpMlutHvCropPatches[2] = {
 #define CP_MLUT_HV_PROBE_VA    0x00B976D4ULL /* u16: 0x6A01 (stock) or 0x6B01 (crop)*/
 
 /* LV pool selector probe + DFS transition diagnostic addresses */
-#define CP_LV_POOL_SEL_VA      0x00B03340ULL
 #define CP_DFS_STATE_VA        0x010DF0A4ULL
 #define CP_DFS_E604_VA         0x0199E604ULL
 #define CP_DFS_E608_VA         0x0199E608ULL
@@ -113,6 +110,8 @@ static const struct cp_patch_item kCpMlutHvCropPatches[2] = {
 
 /* Verified AP .bss offsets (relative to appFw.so base) */
 #define APPFW_SYSMODE_OFF      0x8D2E298ULL /* u32: 2=REC_STILL, 3=REC_MOVIE        */
+#define APPFW_SET_SYSMODE_SLOT_OFF 0x0481E878ULL /* void (*)(u32) slot in .data.rel.ro */
+#define APPFW_SET_SYSMODE_FN_OFF   0x02E5C7FCULL /* str w0, [0x8D2E298]; ret           */
 #define APPFW_LOGSHOOT_OFF     0x8D36D58ULL /* u32: setting_log_shooting            */
 #define APPFW_PRM77C8_OFF      0x8D377C8ULL /* u32: w6 in 0x3215fc0 / w2 set_disp   */
 #define APPFW_PP_VAL_OFF       0x8D37D68ULL /* u32: setting_picture_profile         */
@@ -131,7 +130,11 @@ static const struct cp_patch_item kCpMlutHvCropPatches[2] = {
 #define CP_IBB_STATE_VA        0x016E654CULL /* u32[2]: InfraBB [0x016E64A8+0xA4/A8] */
 #define CP_VFX_MLUT_VA         0x019B69F8ULL /* u32[6]: state, lookname, ..., lutid  */
 #define CP_VFX_CTRL_VA         0x019CA038ULL /* u32[4]: vfx ctrl shadow (bit21=MLUT) */
+#define CP_VFX0_BUSY_VA        0x019CA07CULL /* u32: VFX0 hardware busy flag         */
 #define CP_MLUT_OWNER_VA       0x019CA108ULL /* u32: active MLUT VFX handle owner    */
+#define CP_RCHV_CTX_VA         0x019A2010ULL /* u32[5]: DispImageProtector RCHV ctx  */
+#define CP_KPRINT_VA           0x000E0000ULL /* 128KB CP kprint ring buffer          */
+#define CP_KPRINT_LEN          0x00020000u
 #define CP_MLUT_WCB_VA         0x01A67A1BULL /* u8: vfx_mlut_wait_cb                 */
 #define CP_GAM_IN0_VA          0x020710A4ULL /* u8[0x30]: PQD::Gamma ch0 input       */
 #define CP_GAM_IN1_VA          0x02071448ULL /* u8[0x30]: PQD::Gamma ch1 input       */
@@ -185,10 +188,14 @@ struct diag_snap {
     uint32_t g1_out[2];
     uint32_t tz[CP_TZ_STATE_WORDS];
     uint32_t lv[CP_LV_STATE_WORDS];
+    uint32_t lv_ext[5];
+    uint32_t rchv[5];
+    uint32_t vfx0_busy;
     uint32_t mono_ms;
 };
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct cp_still_image g_cp_image;
 static const PilotApi *g_api = NULL;
 static uint64_t g_appfw_base = 0;
 static int g_enabled = 1;
@@ -225,39 +232,6 @@ static const char *const kLvModeChoices[3] = {
     "1:开启(单帧)",
     "2:开启(流)",
 };
-
-static PilotStatus cp_patch_blob_idempotent(const PilotApi *api,
-                                            uint64_t va,
-                                            const uint8_t *stock,
-                                            const uint8_t *patch,
-                                            size_t len,
-                                            uint32_t *out_applied,
-                                            uint32_t *out_skipped)
-{
-    uint8_t cur[2560];
-    PilotStatus rc;
-
-    if (!api || !api->cp_mem || !api->cp_mem->read || !api->cp_mem->patch)
-        return PILOT_STATUS_UNSUPPORTED;
-    if (len == 0u || len > sizeof(cur))
-        return PILOT_STATUS_RANGE;
-
-    rc = api->cp_mem->read(va, cur, len);
-    if (rc != PILOT_STATUS_OK)
-        return rc;
-    if (memcmp(cur, patch, len) == 0) {
-        if (out_skipped)
-            (*out_skipped)++;
-        return PILOT_STATUS_OK;
-    }
-    if (stock && memcmp(cur, stock, len) != 0)
-        return PILOT_STATUS_CONFLICT;
-
-    rc = api->cp_mem->patch(va, stock, patch, len);
-    if (rc == PILOT_STATUS_OK && out_applied)
-        (*out_applied)++;
-    return rc;
-}
 
 static int patch_byte(const PilotApi *api, uint64_t addr, uint8_t from, uint8_t to)
 {
@@ -352,13 +326,12 @@ static void capture_diag(const PilotApi *api, uint64_t base, struct diag_snap *s
             uint8_t gin1[0x30];
 
             s->cp_ok = 1;
-            (void)api->cp_mem->read(CP_CC_ROUTE_VA, &s->cc_w0, sizeof(s->cc_w0));
             (void)api->cp_mem->read(CP_CC_ENTRY_VA, &s->cc_br, sizeof(s->cc_br));
             (void)api->cp_mem->read(CP_GAM_PROBE_VA, &s->gam_w0, sizeof(s->gam_w0));
             (void)api->cp_mem->read(CP_TZ_HOOK_XFER_VA, &s->tz_w0, sizeof(s->tz_w0));
             (void)api->cp_mem->read(CP_MLUT_HV_PROBE_VA, &s->hv_w0, sizeof(s->hv_w0));
             (void)api->cp_mem->read(CP_LV_HOOK_START_VA, &s->lv_w0, sizeof(s->lv_w0));
-            (void)api->cp_mem->read(CP_LV_POOL_SEL_VA, &s->pool_w0, sizeof(s->pool_w0));
+            (void)api->cp_mem->read(CP_LV_HOOK_POOLSEL_VA, &s->pool_w0, sizeof(s->pool_w0));
             (void)api->cp_mem->read(CP_DFS_STATE_VA, &s->dfs, sizeof(s->dfs));
             (void)api->cp_mem->read(CP_DFS_E604_VA, &s->e604, sizeof(s->e604));
             (void)api->cp_mem->read(CP_DFS_E608_VA, &s->e608, sizeof(s->e608));
@@ -370,8 +343,18 @@ static void capture_diag(const PilotApi *api, uint64_t base, struct diag_snap *s
             (void)api->cp_mem->read(CP_VFX_CTRL_VA, s->vc, sizeof(s->vc));
             (void)api->cp_mem->read(CP_MLUT_OWNER_VA, &s->mlut_owner, sizeof(s->mlut_owner));
             (void)api->cp_mem->read(CP_MLUT_WCB_VA, &s->wcb, sizeof(s->wcb));
-            (void)api->cp_mem->read(CP_TZ_STATE_VA, s->tz, sizeof(s->tz));
-            (void)api->cp_mem->read(CP_LV_STATE_VA, s->lv, sizeof(s->lv));
+            pthread_mutex_lock(&g_lock);
+            const struct cp_still_image image = g_cp_image;
+            pthread_mutex_unlock(&g_lock);
+            if (image.cc_va) {
+                (void)api->cp_mem->read(image.cc_va, &s->cc_w0, sizeof(s->cc_w0));
+                (void)api->cp_mem->read(image.tz_state_va, s->tz, sizeof(s->tz));
+                (void)api->cp_mem->read(image.lv_state_va, s->lv, sizeof(s->lv));
+                (void)api->cp_mem->read(image.lv_state_va + sizeof(s->lv),
+                                        s->lv_ext, sizeof(s->lv_ext));
+            }
+            (void)api->cp_mem->read(CP_RCHV_CTX_VA, s->rchv, sizeof(s->rchv));
+            (void)api->cp_mem->read(CP_VFX0_BUSY_VA, &s->vfx0_busy, sizeof(s->vfx0_busy));
             s->mono_ms = mono_ms_now();
 
             memset(gin0, 0, sizeof(gin0));
@@ -473,6 +456,13 @@ static void log_diag(const PilotApi *api, const char *tag, const struct diag_sna
                      s->lv[44], s->lv[37], s->lv[36], s->lv[39], s->lv[38],
                      s->lv[12], s->lv[13], s->lv[48]);
             pm_emit_log(api, line);
+            snprintf(line, sizeof(line),
+                     "PPLUT_DIAG_LV3 tag=%s vdf=%u/%u/%u addr=%08x fl=%x heal=%u rchv=%x,%x,%x,%x vfx0b=%u",
+                     tag, s->lv_ext[0], s->lv_ext[1], s->lv_ext[2],
+                     s->lv_ext[3], s->lv_ext[4], s->lv[51],
+                     s->rchv[1], s->rchv[2], s->rchv[3], s->rchv[4],
+                     s->vfx0_busy);
+            pm_emit_log(api, line);
         }
     } else {
         snprintf(line, sizeof(line), "PPLUT_DIAG_CP tag=%s cp_unavail rc=%d", tag, s->cp_rc);
@@ -494,17 +484,18 @@ static int apply_cp_cc_exp(const PilotApi *api, int enable)
     }
 
     if (enable) {
-        last_rc = pm_cp_patch_idempotent(api, CP_CC_ROUTE_VA, kCpCcRouteStock,
-                                        kCpCcRoutePatch, sizeof(kCpCcRoutePatch), &app, &sk);
+        last_rc = pplut_cp_still_prepare(api, &g_cp_image);
         if (last_rc == PILOT_STATUS_OK)
             last_rc = pm_cp_patch_idempotent(api, CP_GAM_PROBE_VA, kCpGammaStock,
                                             kCpGammaPatch, sizeof(kCpGammaPatch), &app, &sk);
         if (last_rc == PILOT_STATUS_OK)
             last_rc = pm_cp_patch_idempotent(api, CP_CC_ENTRY_VA, kCpCcEntryStock,
-                                            kCpCcEntryPatch, sizeof(kCpCcEntryPatch), &app, &sk);
+                                            g_cp_image.cc_branch, sizeof(kCpCcEntryStock), &app, &sk);
     } else {
         /* In-flight calls may have fetched the branch. Keep its code resident until CP resets. */
-        last_rc = pm_cp_patch_idempotent(api, CP_CC_ENTRY_VA, kCpCcEntryPatch,
+        if (!g_cp_image.cc_va)
+            return 0;
+        last_rc = pm_cp_patch_idempotent(api, CP_CC_ENTRY_VA, g_cp_image.cc_branch,
                                         kCpCcEntryStock, sizeof(kCpCcEntryStock), &app, &sk);
         if (last_rc == PILOT_STATUS_OK)
             last_rc = pm_cp_patch_idempotent(api, CP_GAM_PROBE_VA, kCpGammaPatch,
@@ -533,10 +524,11 @@ static int apply_cp_tz_mode(const PilotApi *api, int mode, int active)
 
     if (active) {
         uint32_t m = (uint32_t)mode;
-        PilotStatus wrc = api->cp_mem->write(CP_TZ_MODE_VA, &m, sizeof(m));
+        PilotStatus wrc = pplut_cp_still_write_control(api, &g_cp_image, CP_STILL_TZ_MODE_OFF, m);
         if (wrc != PILOT_STATUS_OK) {
-            ++fail;
-            last_rc = wrc;
+            snprintf(msg, sizeof(msg), "PPLUT_STILL v12t tz_mode=%d control_rc=%d", mode, (int)wrc);
+            pm_emit_log(api, msg);
+            return -3;
         }
     }
 
@@ -560,9 +552,6 @@ static int apply_cp_tz_mode(const PilotApi *api, int mode, int active)
 
 static int apply_cp_tz_mlut(const PilotApi *api, int enable)
 {
-    static const uint64_t kHookVas[3] = {
-        CP_TZ_HOOK_XFER_VA, CP_TZ_HOOK_REL0_VA, CP_TZ_HOOK_REL1_VA
-    };
     uint32_t app = 0, sk = 0;
     int fail = 0;
     PilotStatus last_rc = PILOT_STATUS_OK;
@@ -576,61 +565,39 @@ static int apply_cp_tz_mlut(const PilotApi *api, int enable)
 
     if (enable) {
         g_tz_crop_restore_pending = 0;
-        /* 1. Install Thumb-2 trampoline into dead bk UART shell cave (resident). */
-        PilotStatus rc = cp_patch_blob_idempotent(api, CP_TZ_STUB_VA,
-                                                  kCpTzStubStock, kCpTzStubPatch,
-                                                  CP_TZ_STUB_LEN, &app, &sk);
-        if (rc != PILOT_STATUS_OK) {
-            ++fail;
-            last_rc = rc;
-        } else {
-            /* 2. Zero RW state @ 0x01ABD800 if not already initialized */
-            uint32_t magic = 0;
-            if (api->cp_mem->read(CP_TZ_STATE_VA, &magic, sizeof(magic)) == PILOT_STATUS_OK &&
-                magic != 0x545A4D4Cu) {
-                uint32_t zeros[CP_TZ_STATE_WORDS];
-                memset(zeros, 0, sizeof(zeros));
-                (void)api->cp_mem->write(CP_TZ_STATE_VA, zeros, sizeof(zeros));
-            }
-            /* 3. Enable stub + sync mode + MLUT_SetHV crop patch BEFORE enabling hooks */
-            {
-                uint32_t one = 1u;
-                PilotStatus wrc = api->cp_mem->write(CP_TZ_ENABLE_VA, &one, sizeof(one));
-                if (wrc != PILOT_STATUS_OK) {
-                    ++fail;
-                    last_rc = wrc;
-                }
-            }
-            if (fail == 0 && apply_cp_tz_mode(api, g_tz_mode, 1) != 0)
-                ++fail;
-            /* 4. Patch the 3 BL hooks once and keep them resident until CP resets. */
-            if (!g_tz_installed) {
-                for (size_t i = 0; fail == 0 && i < 3u; ++i) {
-                    rc = pm_cp_patch_idempotent(api, kHookVas[i],
-                                                kCpTzHookStock[i], kCpTzHookPatch[i],
-                                                4u, &app, &sk);
-                    if (rc != PILOT_STATUS_OK) {
-                        ++fail;
-                        last_rc = rc;
-                        break;
-                    }
-                }
-                if (fail == 0)
-                    g_tz_installed = 1;
-            }
+        last_rc = pplut_cp_still_prepare(api, &g_cp_image);
+        /* Hooks stay resident, including the release hooks during mode switches. */
+        for (size_t i = 0; last_rc == PILOT_STATUS_OK && i < CP_TZ_HOOK_COUNT; ++i) {
+            last_rc = pm_cp_patch_idempotent(api, kCpTzHooks[i].site,
+                                            kCpTzHooks[i].stock, g_cp_image.tz_branch[i],
+                                            4u, &app, &sk);
         }
+        if (last_rc == PILOT_STATUS_OK) {
+            uint32_t one = 1u;
+            g_tz_installed = 1;
+            if (apply_cp_tz_mode(api, g_tz_mode, 1) == 0)
+                last_rc = pplut_cp_still_write_control(api, &g_cp_image, CP_STILL_TZ_ENABLE_OFF, one);
+            else
+                last_rc = PILOT_STATUS_IO;
+
+            if (last_rc != PILOT_STATUS_OK && !g_cp_tz_active)
+                g_tz_crop_restore_pending = apply_cp_tz_mode(api, g_tz_mode, 0) != 0;
+        }
+        fail = last_rc != PILOT_STATUS_OK;
     } else {
         uint32_t zero = 0u;
         uint32_t st[CP_TZ_STATE_WORDS];
         int idle = 0;
 
+        if (!g_cp_image.ctrl_va)
+            return 0;
         /* Tell the resident stub to pass through new calls. Only restore MLUT_SetHV
          * when tearing down Still-mode CP patches or when the user disables TZ. */
-        last_rc = api->cp_mem->write(CP_TZ_ENABLE_VA, &zero, sizeof(zero));
+        last_rc = pplut_cp_still_write_control(api, &g_cp_image, CP_STILL_TZ_ENABLE_OFF, zero);
         if (!g_cp_still_code_active || !g_tz_exp) {
             for (int tries = 0; last_rc == PILOT_STATUS_OK && tries < 15; ++tries) {
                 memset(st, 0, sizeof(st));
-                if (api->cp_mem->read(CP_TZ_STATE_VA, st, sizeof(st)) == PILOT_STATUS_OK &&
+                if (api->cp_mem->read(g_cp_image.tz_state_va, st, sizeof(st)) == PILOT_STATUS_OK &&
                     (st[0] != 0x545A4D4Cu || (st[3] == 0u && st[28] == 0u))) {
                     idle = 1;
                     break;
@@ -669,10 +636,10 @@ static int apply_cp_lv_mode(const PilotApi *api, int mode)
     char msg[128];
 
     if (!api || !(api->feature_flags & PILOT_FEATURE_CP_MEMORY) ||
-        !api->cp_mem || !api->cp_mem->write)
+        !api->cp_mem || !api->cp_mem->read || !api->cp_mem->write || !g_cp_image.ctrl_va)
         return -1;
 
-    rc = api->cp_mem->write(CP_LV_MODE_VA, &m, sizeof(m));
+    rc = pplut_cp_still_write_control(api, &g_cp_image, CP_STILL_LV_MODE_OFF, m);
     snprintf(msg, sizeof(msg), "PPLUT_STILL v12t lv_mode=%u rc=%d", m, (int)rc);
     pm_emit_log(api, msg);
     return (rc == PILOT_STATUS_OK) ? 0 : -3;
@@ -683,15 +650,84 @@ static void bump_cp_lv_lutgen(const PilotApi *api, const char *reason)
     char msg[128];
 
     if (!api || !(api->feature_flags & PILOT_FEATURE_CP_MEMORY) ||
-        !api->cp_mem || !api->cp_mem->write)
+        !api->cp_mem || !api->cp_mem->read || !api->cp_mem->write || !g_cp_image.ctrl_va)
         return;
 
     ++g_lv_lut_gen;
     if (g_lv_lut_gen == 0u)
         g_lv_lut_gen = 1u;
-    (void)api->cp_mem->write(CP_LV_LUTGEN_VA, &g_lv_lut_gen, sizeof(g_lv_lut_gen));
-    snprintf(msg, sizeof(msg), "PPLUT_STILL v12t lv_lutgen=%u (%s)", g_lv_lut_gen, reason);
+    PilotStatus rc = pplut_cp_still_write_control(api, &g_cp_image, CP_STILL_LV_GEN_OFF,
+                                                  g_lv_lut_gen);
+    snprintf(msg, sizeof(msg), "PPLUT_STILL v12t lv_lutgen=%u reason=%s rc=%d",
+             g_lv_lut_gen, reason, (int)rc);
     pm_emit_log(api, msg);
+}
+
+typedef void (*set_sysmode_fn)(uint32_t sm);
+static set_sysmode_fn g_orig_set_sysmode = NULL;
+static int g_sysmode_hook_installed = 0;
+
+static void set_sysmode_hook(uint32_t sm)
+{
+    if (sm != 2u && __atomic_load_n(&g_cp_lv_active, __ATOMIC_ACQUIRE)) {
+        uint32_t ctrl_va = __atomic_load_n(&g_cp_image.ctrl_va, __ATOMIC_ACQUIRE);
+        if (ctrl_va && g_api && g_api->cp_mem && g_api->cp_mem->write) {
+            uint32_t zero = 0u;
+            (void)g_api->cp_mem->write((uint64_t)ctrl_va + CP_STILL_LV_MODE_OFF,
+                                       &zero, sizeof(zero));
+        }
+    }
+    g_orig_set_sysmode(sm);
+}
+
+static void apply_sysmode_hook(const PilotApi *api, int enable)
+{
+    uint64_t slot;
+    uint64_t cur = 0u;
+    char msg[96];
+
+    if (!api || !api->memory_read || !api->memory_patch || !g_appfw_base)
+        return;
+    slot = g_appfw_base + APPFW_SET_SYSMODE_SLOT_OFF;
+    if (enable) {
+        uint64_t expected = g_appfw_base + APPFW_SET_SYSMODE_FN_OFF;
+        uint64_t hook_ptr = (uint64_t)(uintptr_t)set_sysmode_hook;
+        if (g_sysmode_hook_installed)
+            return;
+        if (api->memory_read((uintptr_t)slot, &cur, sizeof(cur)) != PILOT_STATUS_OK ||
+            cur != expected) {
+            snprintf(msg, sizeof(msg), "PPLUT_STILL v12t sm_hook=skip cur=0x%llx",
+                     (unsigned long long)cur);
+            pm_emit_log(api, msg);
+            return;
+        }
+        g_orig_set_sysmode = (set_sysmode_fn)(uintptr_t)expected;
+        PilotStatus rc = api->memory_patch((uintptr_t)slot, &expected, &hook_ptr, sizeof(hook_ptr));
+        if (rc == PILOT_STATUS_OK)
+            g_sysmode_hook_installed = 1;
+        snprintf(msg, sizeof(msg), "PPLUT_STILL v12t sm_hook=1 rc=%d", (int)rc);
+        pm_emit_log(api, msg);
+    } else if (g_sysmode_hook_installed) {
+        uint64_t hook_ptr = (uint64_t)(uintptr_t)set_sysmode_hook;
+        uint64_t orig = (uint64_t)(uintptr_t)g_orig_set_sysmode;
+        PilotStatus rc = api->memory_patch((uintptr_t)slot, &hook_ptr, &orig, sizeof(orig));
+        if (rc == PILOT_STATUS_OK)
+            g_sysmode_hook_installed = 0;
+        snprintf(msg, sizeof(msg), "PPLUT_STILL v12t sm_hook=0 rc=%d", (int)rc);
+        pm_emit_log(api, msg);
+    }
+}
+
+static void clear_lv_cached_frame(const PilotApi *api, uint32_t lv_state_va)
+{
+    static const uint32_t offsets[5] = {
+        40u * 4u, 48u * 4u, 53u * 4u, 55u * 4u, 57u * 4u
+    };
+    uint32_t zero = 0u;
+    if (!api || !api->cp_mem || !api->cp_mem->write || !lv_state_va)
+        return;
+    for (size_t i = 0; i < 5u; ++i)
+        (void)api->cp_mem->write((uint64_t)lv_state_va + offsets[i], &zero, sizeof(zero));
 }
 
 static int apply_cp_lv_mlut(const PilotApi *api, int enable)
@@ -709,66 +745,28 @@ static int apply_cp_lv_mlut(const PilotApi *api, int enable)
 
     if (enable) {
         int was_installed = g_lv_installed;
-        if (!g_lv_installed) {
-            /* 1. Install Thumb-2 LV stub into dead bk cave (resident until CP resets). */
-            PilotStatus rc = cp_patch_blob_idempotent(api, CP_LV_STUB_VA,
-                                                      kCpLvStubStock, kCpLvStubPatch,
-                                                      CP_LV_STUB_LEN, &app, &sk);
-            if (rc != PILOT_STATUS_OK) {
-                ++fail;
-                last_rc = rc;
-            } else {
-                /* 2. Zero RW state @ 0x01ABD900 if magic not initialized */
-                uint32_t magic = 0;
-                if (api->cp_mem->read(CP_LV_STATE_VA, &magic, sizeof(magic)) == PILOT_STATUS_OK &&
-                    magic != CP_LV_MAGIC) {
-                    uint32_t zeros[CP_LV_STATE_WORDS];
-                    memset(zeros, 0, sizeof(zeros));
-                    (void)api->cp_mem->write(CP_LV_STATE_VA, zeros, sizeof(zeros));
-                }
-                /* Keep LV passive while installing resident hooks. */
-                uint32_t zero_mode = 0u;
-                rc = api->cp_mem->write(CP_LV_MODE_VA, &zero_mode, sizeof(zero_mode));
-                if (rc == PILOT_STATUS_OK)
-                    rc = api->cp_mem->write(CP_LV_LUTGEN_VA, &g_lv_lut_gen, sizeof(g_lv_lut_gen));
-                if (rc != PILOT_STATUS_OK) {
-                    ++fail;
-                    last_rc = rc;
-                }
-                for (size_t i = 2u; fail == 0 && i < CP_LV_HOOK_COUNT; ++i) {
-                    rc = pm_cp_patch_idempotent(api, kCpLvHookVas[i],
-                                                kCpLvHookStock[i], kCpLvHookPatch[i],
-                                                4u, &app, &sk);
-                    if (rc != PILOT_STATUS_OK) {
-                        ++fail;
-                        last_rc = rc;
-                        break;
-                    }
-                }
-                if (fail == 0) {
-                    for (size_t index = 2u; index > 0u; --index) {
-                        size_t i = index - 1u;
-                        rc = pm_cp_patch_idempotent(api, kCpLvHookVas[i],
-                                                    kCpLvHookStock[i], kCpLvHookPatch[i],
-                                                    4u, &app, &sk);
-                        if (rc != PILOT_STATUS_OK) {
-                            ++fail;
-                            last_rc = rc;
-                            break;
-                        }
-                    }
-                }
-                if (fail == 0)
-                    g_lv_installed = 1;
-            }
+        last_rc = pplut_cp_still_prepare(api, &g_cp_image);
+        if (last_rc == PILOT_STATUS_OK && !was_installed) {
+            uint32_t zero_mode = 0u;
+            last_rc = pplut_cp_still_write_control(api, &g_cp_image, CP_STILL_LV_MODE_OFF, zero_mode);
+            if (last_rc == PILOT_STATUS_OK)
+                last_rc = pplut_cp_still_write_control(api, &g_cp_image, CP_STILL_LV_GEN_OFF, g_lv_lut_gen);
         }
-        /* Control via UIPC-coherent 32-bit mode word; POOLSEL stays resident in kCpLvHookVas. */
+        /* Install the support hooks, then RC End, then RC Start. */
+        for (size_t index = 0; last_rc == PILOT_STATUS_OK && index < CP_LV_HOOK_COUNT; ++index) {
+            size_t i = index < CP_LV_HOOK_COUNT - 2u ? index + 2u : CP_LV_HOOK_COUNT - 1u - index;
+            last_rc = pm_cp_patch_idempotent(api, kCpLvHooks[i].site,
+                                            kCpLvHooks[i].stock, g_cp_image.lv_branch[i],
+                                            4u, &app, &sk);
+        }
+        fail = last_rc != PILOT_STATUS_OK;
+        if (!fail)
+            g_lv_installed = 1;
         if (fail == 0 && was_installed) {
             ++g_lv_lut_gen;
             if (g_lv_lut_gen == 0u)
                 g_lv_lut_gen = 1u;
-            PilotStatus wrc = api->cp_mem->write(CP_LV_LUTGEN_VA, &g_lv_lut_gen,
-                                                 sizeof(g_lv_lut_gen));
+            PilotStatus wrc = pplut_cp_still_write_control(api, &g_cp_image, CP_STILL_LV_GEN_OFF, g_lv_lut_gen);
             if (wrc != PILOT_STATUS_OK) {
                 ++fail;
                 last_rc = wrc;
@@ -776,17 +774,21 @@ static int apply_cp_lv_mlut(const PilotApi *api, int enable)
         }
         if (fail == 0) {
             uint32_t mode = (uint32_t)g_lv_mode;
-            PilotStatus wrc = api->cp_mem->write(CP_LV_MODE_VA, &mode, sizeof(mode));
+            clear_lv_cached_frame(api, g_cp_image.lv_state_va);
+            PilotStatus wrc = pplut_cp_still_write_control(api, &g_cp_image, CP_STILL_LV_MODE_OFF, mode);
             if (wrc != PILOT_STATUS_OK) {
                 ++fail;
                 last_rc = wrc;
             }
         }
     } else {
+        if (!g_cp_image.ctrl_va)
+            return 0;
         /* Toggle passive purely via UIPC-coherent 32-bit control word.
          * Never unpatch Thumb-2 hooks or overwrite cave bytes while live. */
         uint32_t zero_mode = 0u;
-        last_rc = api->cp_mem->write(CP_LV_MODE_VA, &zero_mode, sizeof(zero_mode));
+        last_rc = pplut_cp_still_write_control(api, &g_cp_image, CP_STILL_LV_MODE_OFF, zero_mode);
+        clear_lv_cached_frame(api, g_cp_image.lv_state_va);
         if (last_rc != PILOT_STATUS_OK)
             ++fail;
     }
@@ -1036,13 +1038,36 @@ static int diag_changed(const struct diag_snap *a, const struct diag_snap *b)
             a->lv[28] != b->lv[28] || a->lv[30] != b->lv[30] ||
             a->lv[31] != b->lv[31] || a->lv[32] != b->lv[32] ||
             a->lv[34] != b->lv[34] || a->lv[43] != b->lv[43] ||
-            a->lv[51] != b->lv[51] || a->lv[52] != b->lv[52])
+            a->lv[51] != b->lv[51] || a->lv[52] != b->lv[52] ||
+            a->lv_ext[2] != b->lv_ext[2] || a->lv_ext[3] != b->lv_ext[3] ||
+            a->lv_ext[4] != b->lv_ext[4])
             return 1;
     }
     return 0;
 }
 
 #include "pplut_lut_diag.inc"
+
+static uint8_t g_kprint_buf[CP_KPRINT_LEN];
+
+static void dump_cp_kprint(const PilotApi *api, const char *tag)
+{
+    char msg[128];
+    PilotStatus rc = PILOT_STATUS_OK;
+
+    if (!api || !api->cp_mem || !api->cp_mem->read || !api->file || !api->file->write_bytes)
+        return;
+
+    for (uint32_t off = 0u; off < CP_KPRINT_LEN; off += 0x1000u) {
+        rc = api->cp_mem->read(CP_KPRINT_VA + off, g_kprint_buf + off, 0x1000u);
+        if (rc != PILOT_STATUS_OK)
+            break;
+    }
+    if (rc == PILOT_STATUS_OK)
+        rc = api->file->write_bytes(api->file, "cp_kprint.txt", g_kprint_buf, CP_KPRINT_LEN);
+    snprintf(msg, sizeof(msg), "PPLUT_KPRINT_DUMP tag=%s rc=%d", tag, (int)rc);
+    pm_emit_log(api, msg);
+}
 
 static void *boot_and_diag_worker(void *unused)
 {
@@ -1056,6 +1081,10 @@ static void *boot_and_diag_worker(void *unused)
     uint32_t last_slot = 0xFFFFFFFFu;
     uint32_t last_shm_h = 0xFFFFFFFFu;
     int rearm_lutgen = 0;
+    uint32_t stuck_frame = 0u;
+    uint32_t stuck_polls = 0u;
+    uint32_t kprint_dumps = 0u;
+    uint32_t last_dump_ms = 0u;
 
     (void)unused;
     if (!api || !base)
@@ -1064,9 +1093,12 @@ static void *boot_and_diag_worker(void *unused)
     /* Wait for the CP color route to be readable before applying any patch. */
     if ((api->feature_flags & PILOT_FEATURE_CP_MEMORY) && api->cp_mem && api->cp_mem->read) {
         for (int tries = 0; tries < 100; ++tries) {
-            uint32_t w = 0u;
-            if (api->cp_mem->read(CP_CC_ENTRY_VA, &w, sizeof(w)) == PILOT_STATUS_OK &&
-                (w == pm_rd_u32(kCpCcEntryStock, 0) || w == pm_rd_u32(kCpCcEntryPatch, 0))) {
+            uint8_t entry[sizeof(kCpCcEntryStock)];
+            uint8_t gamma[sizeof(kCpGammaPatch)];
+            if (api->cp_mem->read(CP_CC_ENTRY_VA, entry, sizeof(entry)) == PILOT_STATUS_OK &&
+                (memcmp(entry, kCpCcEntryStock, sizeof(entry)) == 0 ||
+                 (api->cp_mem->read(CP_GAM_PROBE_VA, gamma, sizeof(gamma)) == PILOT_STATUS_OK &&
+                  memcmp(gamma, kCpGammaPatch, sizeof(gamma)) == 0))) {
                 cp_ready = 1;
                 break;
             }
@@ -1126,6 +1158,26 @@ static void *boot_and_diag_worker(void *unused)
         } else if (diag_changed(&prev, &cur)) {
             log_diag(api, "chg", &cur);
             prev = cur;
+        }
+
+        if (cur.cp_ok && cur.lv[0] == CP_LV_MAGIC) {
+            if (cur.lv[35] == 1u) {
+                if (cur.lv[44] == stuck_frame)
+                    stuck_polls++;
+                else {
+                    stuck_frame = cur.lv[44];
+                    stuck_polls = 1u;
+                }
+            } else {
+                stuck_polls = 0u;
+            }
+            if ((stuck_polls >= 2u || cur.lv[18] != 0u) &&
+                kprint_dumps < 3u && (cur.mono_ms - last_dump_ms) >= 3000u) {
+                log_diag(api, stuck_polls >= 2u ? "stuck_pend" : "stuck_guard", &cur);
+                dump_cp_kprint(api, stuck_polls >= 2u ? "stuck_pend" : "stuck_guard");
+                last_dump_ms = cur.mono_ms;
+                kprint_dumps++;
+            }
         }
 
         /* Auto-reapply CP RAM patches if CP rebooted / woke from standby */
@@ -1223,6 +1275,7 @@ static void on_toggle_changed(PilotUiOption *opt, void *user)
         g_options[1].value = 0;
         g_options[2].value = 0;
         (void)apply_disp_exp(g_api, 0);
+    apply_sysmode_hook(g_api, 0);
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -1330,6 +1383,7 @@ static void on_diag_snapshot(PilotUiOption *opt, void *user)
 
     capture_diag(g_api, g_appfw_base, &cur);
     log_diag(g_api, "manual", &cur);
+    dump_cp_kprint(g_api, "manual");
 
     if (cur.cp_ok) {
         snprintf(toast, sizeof(toast),
@@ -1413,8 +1467,6 @@ PilotStatus pilot_module_init(const PilotApi *api)
     g_cp_still_code_active = 0;
     g_cp_tz_active = 0;
     g_cp_lv_active = 0;
-    (void)kCpTzCtrlStock;
-    (void)kCpLvCtrlStock;
     g_cp_runtime_failed = 0;
     g_cp_fail_sm = 0xFFFFFFFFu;
     g_cp_fail_pp = 0xFFFFFFFFu;
@@ -1428,6 +1480,7 @@ PilotStatus pilot_module_init(const PilotApi *api)
 
     (void)apply_state(api, 1);
     (void)apply_disp_exp(api, 1);
+    apply_sysmode_hook(api, 1);
 
     (void)pilot_ui_register_options(MODULE_SO_NAME, g_options,
                                     sizeof(g_options) / sizeof(g_options[0]));

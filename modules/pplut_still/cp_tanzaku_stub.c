@@ -1,13 +1,16 @@
 /* Thumb-2 Tanzaku Still 3D LUT trampoline for ILCE-6700 FW 2.00 (v12n)
- * Cave:  0x00550FB4..0x00551334 (896 bytes max, dead bk UART shell cmds)
- * Ctrl:  0x00551398 = tz_mode, 0x0055139C = tz_enable (CP read-only via UIPC)
- * State: 0x01ABD800 (29 x u32 = 116 bytes, dead bk BSS)
+ * Code, state and UIPC control words are placed by the Pilot CP allocator.
  */
 #include <stdint.h>
 
-#define TZ_STATE_BASE   0x01ABD800u
-#define TZ_CTRL_MODE    0x00551398u
-#define TZ_CTRL_ENABLE  0x0055139Cu
+#include "cp_still_layout.h"
+
+extern uint32_t cp_tz_state[];
+extern uint32_t cp_still_ctrl[];
+
+#define TZ_STATE_BASE   cp_tz_state
+#define TZ_CTRL_MODE    (cp_still_ctrl + CP_STILL_TZ_MODE_OFF / 4u)
+#define TZ_CTRL_ENABLE  (cp_still_ctrl + CP_STILL_TZ_ENABLE_OFF / 4u)
 #define TZ_MAGIC        0x545A4D4Cu
 
 #define FW_VFX_START_XFER   0x00541975u /* Thumb */
