@@ -30,6 +30,19 @@
 #include <unistd.h>
 #endif
 
+#ifndef PILOT_CPMEM_SLEEP_MS
+#ifdef _WIN32
+#define PILOT_CPMEM_SLEEP_MS(ms) Sleep((DWORD)(ms))
+#else
+#include <poll.h>
+static inline void pilot_cpmem_sleep_ms(uint32_t ms)
+{
+    (void)poll(NULL, 0, (int)ms);
+}
+#define PILOT_CPMEM_SLEEP_MS(ms) pilot_cpmem_sleep_ms(ms)
+#endif
+#endif
+
 #ifndef PILOT_CPMEM_LOCK_PATH
 #define PILOT_CPMEM_LOCK_PATH "/tmp_wbshd/pilot/cp_alloc.lock"
 #endif
@@ -74,6 +87,15 @@ typedef struct {
     uint32_t code_cave_count;
     const PilotCpCaveRange *state_caves;
     uint32_t state_cave_count;
+    uint32_t heap_l1_base_va;
+    uint32_t heap_l1_index;
+    uint32_t heap_l1_expected;
+    uint32_t alias_l1_index;
+    uint32_t heap_arena_default_bytes;
+    const uint8_t *heap_arena_stub_bytes;
+    uint32_t heap_arena_stub_len;
+    const uint8_t *icache_flush_stub_bytes;
+    uint32_t icache_flush_stub_len;
 } PilotCpTargetConfig;
 
 typedef struct {
@@ -442,14 +464,10 @@ static inline PilotStatus pilot_cpmem_alloc_state(const PilotApi *api,
     return rc;
 }
 
-/* Mark an allocated block as FREE.
- * IMPORTANT: For executable code blocks, the caller MUST unhook all CP callers
- * and wait for any in-flight CP execution to drain BEFORE calling free(). */
-static inline PilotStatus pilot_cpmem_free(const PilotApi *api,
-                                           uint32_t payload_va,
-                                           uint32_t expected_tag)
+static inline PilotStatus pilot_cpmem_free_locked(const PilotApi *api,
+                                                  uint32_t payload_va,
+                                                  uint32_t expected_tag)
 {
-    int lock_fd = -1;
     uint32_t hdr_va;
     uint8_t raw[16];
     uint8_t freed[16];
@@ -461,9 +479,6 @@ static inline PilotStatus pilot_cpmem_free(const PilotApi *api,
         return PILOT_STATUS_INVALID_ARGUMENT;
 
     hdr_va = payload_va - PILOT_CPMEM_HDR_BYTES;
-    if (pilot_cpmem_lock_acquire(&lock_fd) != 0)
-        return PILOT_STATUS_SYSTEM;
-
     rc = api->cp_mem->read((uint64_t)hdr_va, raw, sizeof(raw));
     if (rc == PILOT_STATUS_OK) {
         pilot_cpmem_decode_hdr(raw, &hdr);
@@ -478,7 +493,27 @@ static inline PilotStatus pilot_cpmem_free(const PilotApi *api,
             rc = api->cp_mem->patch((uint64_t)hdr_va, raw, freed, sizeof(freed));
         }
     }
+    return rc;
+}
 
+/* Mark an allocated block as FREE.
+ * IMPORTANT: For executable code blocks, the caller MUST unhook all CP callers
+ * and wait for any in-flight CP execution to drain BEFORE calling free(). */
+static inline PilotStatus pilot_cpmem_free(const PilotApi *api,
+                                           uint32_t payload_va,
+                                           uint32_t expected_tag)
+{
+    int lock_fd = -1;
+    PilotStatus rc;
+
+    if (!api || !api->cp_mem || !api->cp_mem->read || !api->cp_mem->patch ||
+        payload_va < PILOT_CPMEM_HDR_BYTES)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+
+    if (pilot_cpmem_lock_acquire(&lock_fd) != 0)
+        return PILOT_STATUS_SYSTEM;
+
+    rc = pilot_cpmem_free_locked(api, payload_va, expected_tag);
     pilot_cpmem_lock_release(lock_fd);
     return rc;
 }
@@ -511,6 +546,344 @@ static inline int pilot_cpmem_encode_thumb2_branch(uint32_t src_va,
     out[2] = (uint8_t)(hw2 & 0xFFu);
     out[3] = (uint8_t)((hw2 >> 8) & 0xFFu);
     return 0;
+}
+
+#define PILOT_CPMEM_ARENA_TAG      0x43504841u /* 'CPHA' */
+#define PILOT_CPMEM_ARENA_BOOT_TAG 0x43504142u /* 'CPAB' */
+#define PILOT_CPMEM_ARENA_MAGIC    0x43504D41u /* 'CPMA' */
+#define PILOT_CPMEM_ARENA_STATE_BYTES 48u
+#define PILOT_CPMEM_ARENA_POLL_TRIES  300u
+#define PILOT_CPMEM_ARENA_POLL_MS     10u
+
+typedef struct {
+    uint32_t rw_va;   /* RW VA (0x036xxxxx for heap alias; same as exec_va for cave) */
+    uint32_t exec_va; /* Executable VA (0x037xxxxx for heap alias) */
+    uint32_t size;    /* Requested payload bytes */
+} PilotCpAlloc;
+
+typedef struct PilotCpCaveService PilotCpCaveService;
+struct PilotCpCaveService {
+    const PilotApi *api;
+    const PilotCpTargetConfig *target;
+    PilotStatus (*alloc)(const PilotCpCaveService *self, uint32_t tag, uint32_t size, uint32_t *out_va);
+    PilotStatus (*alloc_state)(const PilotCpCaveService *self, uint32_t tag, uint32_t size, uint32_t *out_va);
+    PilotStatus (*free)(const PilotCpCaveService *self, uint32_t payload_va, uint32_t expected_tag);
+};
+
+typedef struct PilotCpMemService PilotCpMemService;
+struct PilotCpMemService {
+    const PilotApi *api;
+    const PilotCpTargetConfig *target;
+    const PilotCpCaveService *cave;
+    PilotStatus (*malloc)(const PilotCpMemService *self, uint32_t tag, uint32_t size, PilotCpAlloc *out);
+    PilotStatus (*write_code)(const PilotCpMemService *self, const PilotCpAlloc *alloc, uint32_t offset, const void *code, size_t len);
+    PilotStatus (*hook_far)(const PilotCpMemService *self, uint32_t hook_site_va, const uint8_t orig[4], int with_link, uint32_t exec_va, uint32_t tag);
+    PilotStatus (*free)(const PilotCpMemService *self, const PilotCpAlloc *alloc, uint32_t expected_tag);
+};
+
+static inline PilotStatus pilot_cpmem_flush_icache_locked(
+    const PilotApi *api,
+    const PilotCpTargetConfig *cfg)
+{
+    uint8_t zeros[64];
+    uint8_t hook[4];
+    PilotStatus rc;
+
+    if (!cfg || !cfg->icache_flush_stub_bytes || cfg->icache_flush_stub_len == 0u)
+        return PILOT_STATUS_OK;
+    if (cfg->icache_flush_stub_len > sizeof(zeros) ||
+        cfg->icache_flush_stub_len > cfg->uipc_scratch_size ||
+        pilot_cpmem_encode_thumb2_branch(cfg->trigger_site_va, cfg->uipc_scratch_va, 1, hook) != 0)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+
+    memset(zeros, 0, cfg->icache_flush_stub_len);
+    rc = api->cp_mem->patch((uint64_t)cfg->uipc_scratch_va,
+                            zeros, cfg->icache_flush_stub_bytes, cfg->icache_flush_stub_len);
+    if (rc != PILOT_STATUS_OK)
+        return rc;
+
+    rc = api->cp_mem->patch((uint64_t)cfg->trigger_site_va,
+                            cfg->trigger_orig_bytes, hook, sizeof(hook));
+    if (rc == PILOT_STATUS_OK) {
+        (void)api->cp_mem->patch((uint64_t)cfg->trigger_site_va,
+                                 hook, cfg->trigger_orig_bytes, sizeof(hook));
+    }
+    (void)api->cp_mem->patch((uint64_t)cfg->uipc_scratch_va,
+                             cfg->icache_flush_stub_bytes, zeros, cfg->icache_flush_stub_len);
+    return rc;
+}
+
+static inline PilotStatus pilot_cpmem_ensure_heap_arena_locked(
+    const PilotApi *api,
+    const PilotCpTargetConfig *cfg,
+    uint32_t *rw_base_out,
+    uint32_t *exec_base_out,
+    uint32_t *arena_bytes_out)
+{
+    uint32_t state_va = 0u, stub_va = 0u;
+    uint32_t state_words[8] = {0};
+    uint8_t state_blob[PILOT_CPMEM_ARENA_STATE_BYTES] = {0};
+    uint8_t stub[1024];
+    uint8_t hook[4];
+    uint32_t l1_heap = 0u, l1_alias = 0u, arena_sz;
+    int patched_state_literal = 0;
+    uint32_t phase = 0u;
+    PilotStatus rc;
+
+    if (!api || !api->cp_mem || !api->cp_mem->read || !api->cp_mem->patch || !cfg ||
+        !rw_base_out || !exec_base_out || !arena_bytes_out)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+    if (!cfg->heap_arena_stub_bytes || cfg->heap_arena_stub_len == 0u ||
+        cfg->heap_arena_stub_len > sizeof(stub) || cfg->heap_l1_base_va == 0u)
+        return PILOT_STATUS_UNSUPPORTED;
+
+    arena_sz = cfg->heap_arena_default_bytes ? cfg->heap_arena_default_bytes : 0x00040000u;
+    rc = pilot_cpmem_alloc_from_pool_locked(api, cfg, cfg->state_caves, cfg->state_cave_count,
+                                            PILOT_CPMEM_ARENA_TAG,
+                                            PILOT_CPMEM_ARENA_STATE_BYTES, &state_va);
+    if (rc != PILOT_STATUS_OK)
+        return rc;
+
+    rc = api->cp_mem->read((uint64_t)state_va, state_words, sizeof(state_words));
+    if (rc != PILOT_STATUS_OK)
+        return rc;
+
+    if (state_words[0] == PILOT_CPMEM_ARENA_MAGIC && state_words[1] == 6u &&
+        state_words[6] != 0u && state_words[7] != 0u && state_words[2] != 0u) {
+        *arena_bytes_out = state_words[2];
+        *rw_base_out = state_words[6];
+        *exec_base_out = state_words[7];
+        return PILOT_STATUS_OK;
+    }
+    if (state_words[0] == PILOT_CPMEM_ARENA_MAGIC && state_words[1] != 0u)
+        return PILOT_STATUS_IO;
+
+    rc = api->cp_mem->read((uint64_t)(cfg->heap_l1_base_va + cfg->heap_l1_index * 4u),
+                           &l1_heap, sizeof(l1_heap));
+    if (rc != PILOT_STATUS_OK)
+        return rc;
+    rc = api->cp_mem->read((uint64_t)(cfg->heap_l1_base_va + cfg->alias_l1_index * 4u),
+                           &l1_alias, sizeof(l1_alias));
+    if (rc != PILOT_STATUS_OK)
+        return rc;
+    if (l1_heap != cfg->heap_l1_expected || l1_alias != 0u)
+        return PILOT_STATUS_CONFLICT;
+
+    pilot_cpmem_wr_le32(state_blob + 0u, PILOT_CPMEM_ARENA_MAGIC);
+    pilot_cpmem_wr_le32(state_blob + 4u, 0u);
+    pilot_cpmem_wr_le32(state_blob + 8u, arena_sz);
+    rc = pilot_cpmem_write_blob(api, state_va, state_blob, sizeof(state_blob));
+    if (rc != PILOT_STATUS_OK)
+        return rc;
+
+    rc = pilot_cpmem_alloc_from_pool_locked(api, cfg, cfg->code_caves, cfg->code_cave_count,
+                                            PILOT_CPMEM_ARENA_BOOT_TAG,
+                                            cfg->heap_arena_stub_len, &stub_va);
+    if (rc != PILOT_STATUS_OK)
+        return rc;
+
+    memcpy(stub, cfg->heap_arena_stub_bytes, cfg->heap_arena_stub_len);
+    for (size_t i = 0u; i + 4u <= cfg->heap_arena_stub_len; i += 4u) {
+        if (pilot_cpmem_rd_le32(stub + i) == 0xFEEDC0DEu) {
+            pilot_cpmem_wr_le32(stub + i, state_va);
+            patched_state_literal = 1;
+            break;
+        }
+    }
+    if (!patched_state_literal ||
+        pilot_cpmem_encode_thumb2_branch(cfg->trigger_site_va, stub_va, 1, hook) != 0) {
+        (void)pilot_cpmem_free_locked(api, stub_va, PILOT_CPMEM_ARENA_BOOT_TAG);
+        return PILOT_STATUS_INVALID_ARGUMENT;
+    }
+
+    rc = pilot_cpmem_write_blob(api, stub_va, stub, cfg->heap_arena_stub_len);
+    if (rc != PILOT_STATUS_OK) {
+        (void)pilot_cpmem_free_locked(api, stub_va, PILOT_CPMEM_ARENA_BOOT_TAG);
+        return rc;
+    }
+
+    rc = api->cp_mem->patch((uint64_t)cfg->trigger_site_va,
+                            cfg->trigger_orig_bytes, hook, sizeof(hook));
+    if (rc != PILOT_STATUS_OK) {
+        (void)pilot_cpmem_free_locked(api, stub_va, PILOT_CPMEM_ARENA_BOOT_TAG);
+        return rc;
+    }
+
+    for (uint32_t i = 0u; i < PILOT_CPMEM_ARENA_POLL_TRIES; ++i) {
+        rc = api->cp_mem->read((uint64_t)state_va, state_words, sizeof(state_words));
+        if (rc == PILOT_STATUS_OK && (state_words[1] == 6u || state_words[1] == 0x40u)) {
+            phase = state_words[1];
+            break;
+        }
+        PILOT_CPMEM_SLEEP_MS(PILOT_CPMEM_ARENA_POLL_MS);
+    }
+
+    if (phase != 6u && phase != 0x40u) {
+        /* Timeout: keep hook/stub untouched to avoid freeing live CP code. */
+        return PILOT_STATUS_IO;
+    }
+
+    (void)api->cp_mem->patch((uint64_t)cfg->trigger_site_va,
+                             hook, cfg->trigger_orig_bytes, sizeof(hook));
+    (void)pilot_cpmem_free_locked(api, stub_va, PILOT_CPMEM_ARENA_BOOT_TAG);
+
+    if (phase != 6u || state_words[6] == 0u || state_words[7] == 0u)
+        return PILOT_STATUS_IO;
+
+    *arena_bytes_out = state_words[2];
+    *rw_base_out = state_words[6];
+    *exec_base_out = state_words[7];
+    return PILOT_STATUS_OK;
+}
+
+static inline PilotStatus pilot_cpmem_cave_svc_alloc(
+    const PilotCpCaveService *self, uint32_t tag, uint32_t size, uint32_t *out_va)
+{
+    if (!self || !self->target) return PILOT_STATUS_INVALID_ARGUMENT;
+    return pilot_cpmem_alloc_code(self->api, self->target, tag, size, out_va);
+}
+
+static inline PilotStatus pilot_cpmem_cave_svc_alloc_state(
+    const PilotCpCaveService *self, uint32_t tag, uint32_t size, uint32_t *out_va)
+{
+    if (!self || !self->target) return PILOT_STATUS_INVALID_ARGUMENT;
+    return pilot_cpmem_alloc_state(self->api, self->target, tag, size, out_va);
+}
+
+static inline PilotStatus pilot_cpmem_cave_svc_free(
+    const PilotCpCaveService *self, uint32_t payload_va, uint32_t expected_tag)
+{
+    if (!self) return PILOT_STATUS_INVALID_ARGUMENT;
+    return pilot_cpmem_free(self->api, payload_va, expected_tag);
+}
+
+static inline PilotStatus pilot_cpmem_svc_malloc(
+    const PilotCpMemService *self, uint32_t tag, uint32_t size, PilotCpAlloc *out)
+{
+    int lock_fd = -1;
+    uint32_t rw_base = 0u, exec_base = 0u, arena_bytes = 0u, rw_va = 0u;
+    PilotCpCaveRange arena;
+    PilotStatus rc;
+
+    if (!self || !self->api || !self->target || !out || tag == 0u || size == 0u)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+    *out = (PilotCpAlloc){0u, 0u, 0u};
+
+    if (pilot_cpmem_lock_acquire(&lock_fd) != 0)
+        return PILOT_STATUS_SYSTEM;
+
+    rc = pilot_cpmem_ensure_heap_arena_locked(self->api, self->target,
+                                              &rw_base, &exec_base, &arena_bytes);
+    if (rc == PILOT_STATUS_OK) {
+        arena.start_va = rw_base;
+        arena.end_va = rw_base + arena_bytes;
+        arena.requires_rodata_unlock = 0u;
+        arena.name = "cp_heap_arena";
+        rc = pilot_cpmem_alloc_from_pool_locked(self->api, self->target, &arena, 1u,
+                                                tag, size, &rw_va);
+        if (rc == PILOT_STATUS_OK) {
+            out->rw_va = rw_va;
+            out->exec_va = exec_base + (rw_va - rw_base);
+            out->size = size;
+        }
+    }
+
+    pilot_cpmem_lock_release(lock_fd);
+    return rc;
+}
+
+static inline PilotStatus pilot_cpmem_svc_write_code(
+    const PilotCpMemService *self,
+    const PilotCpAlloc *alloc,
+    uint32_t offset,
+    const void *code,
+    size_t len)
+{
+    int lock_fd = -1;
+    PilotStatus rc;
+
+    if (!self || !self->api || !self->target || !alloc || !alloc->rw_va || !code || len == 0u)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+    if (offset > alloc->size || len > (size_t)(alloc->size - offset))
+        return PILOT_STATUS_RANGE;
+
+    rc = pilot_cpmem_write_blob(self->api, alloc->rw_va + offset, code, len);
+    if (rc != PILOT_STATUS_OK)
+        return rc;
+
+    if (alloc->exec_va != alloc->rw_va) {
+        if (pilot_cpmem_lock_acquire(&lock_fd) != 0)
+            return PILOT_STATUS_SYSTEM;
+        rc = pilot_cpmem_flush_icache_locked(self->api, self->target);
+        pilot_cpmem_lock_release(lock_fd);
+    }
+    return rc;
+}
+
+static inline PilotStatus pilot_cpmem_svc_hook_far(
+    const PilotCpMemService *self,
+    uint32_t hook_site_va,
+    const uint8_t orig[4],
+    int with_link,
+    uint32_t exec_va,
+    uint32_t tag)
+{
+    uint32_t tramp_va = 0u;
+    uint8_t tramp[8];
+    uint8_t hook[4];
+    PilotStatus rc;
+
+    if (!self || !self->api || !self->target || !orig || !exec_va || !tag)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+
+    /* ldr.w pc, [pc, #0] followed by target Thumb address (exec_va | 1). */
+    tramp[0] = 0xDFu;
+    tramp[1] = 0xF8u;
+    tramp[2] = 0x00u;
+    tramp[3] = 0xF0u;
+    pilot_cpmem_wr_le32(tramp + 4u, exec_va | 1u);
+
+    rc = pilot_cpmem_alloc_code(self->api, self->target, tag, sizeof(tramp), &tramp_va);
+    if (rc != PILOT_STATUS_OK)
+        return rc;
+
+    if (pilot_cpmem_encode_thumb2_branch(hook_site_va, tramp_va, with_link, hook) != 0)
+        return PILOT_STATUS_RANGE;
+
+    rc = pilot_cpmem_write_blob(self->api, tramp_va, tramp, sizeof(tramp));
+    if (rc != PILOT_STATUS_OK)
+        return rc;
+
+    return self->api->cp_mem->patch((uint64_t)hook_site_va, orig, hook, sizeof(hook));
+}
+
+static inline PilotStatus pilot_cpmem_svc_free(
+    const PilotCpMemService *self, const PilotCpAlloc *alloc, uint32_t expected_tag)
+{
+    if (!self || !alloc || !alloc->rw_va)
+        return PILOT_STATUS_INVALID_ARGUMENT;
+    return pilot_cpmem_free(self->api, alloc->rw_va, expected_tag);
+}
+
+static inline void pilot_cpmem_service_bind(
+    PilotCpMemService *cpmem_storage,
+    PilotCpCaveService *cave_storage,
+    const PilotApi *api,
+    const PilotCpTargetConfig *target)
+{
+    *cave_storage = (PilotCpCaveService){
+        api, target,
+        pilot_cpmem_cave_svc_alloc,
+        pilot_cpmem_cave_svc_alloc_state,
+        pilot_cpmem_cave_svc_free
+    };
+    *cpmem_storage = (PilotCpMemService){
+        api, target, cave_storage,
+        pilot_cpmem_svc_malloc,
+        pilot_cpmem_svc_write_code,
+        pilot_cpmem_svc_hook_far,
+        pilot_cpmem_svc_free
+    };
 }
 
 #endif

@@ -2,6 +2,7 @@
 #define PILOT_SDK_H
 
 #include "pilot_config.h"
+#include "pilot_cpmem_alloc.h"
 #include <stdio.h>
 
 enum { PILOT_CONFIG_TEXT_CAPACITY = 256 };
@@ -36,7 +37,10 @@ struct PilotConfigService {
 
 typedef struct {
     const PilotConfigService *config;
+    const PilotCpMemService *cpmem;
     PilotConfigService config_storage;
+    PilotCpMemService cpmem_storage;
+    PilotCpCaveService cave_storage;
 } PilotSdk;
 
 static inline int pilot_config_schema_valid(const PilotConfigSchema *schema) {
@@ -93,9 +97,16 @@ static inline PilotStatus pilot_sdk_config_save(const PilotConfigService *self, 
 
 /* Bind once to module-owned storage before publishing it to callbacks.
  * The returned view borrows storage and api; do not copy bound storage. */
-static inline const PilotSdk *pilot_sdk_bind(PilotSdk *storage, const PilotApi *api) {
+static inline const PilotSdk *pilot_sdk_bind_cp(PilotSdk *storage, const PilotApi *api,
+                                                const PilotCpTargetConfig *target) {
     storage->config_storage = (PilotConfigService){api, pilot_sdk_config_load, pilot_sdk_config_save};
     storage->config = &storage->config_storage;
+    pilot_cpmem_service_bind(&storage->cpmem_storage, &storage->cave_storage, api, target);
+    storage->cpmem = &storage->cpmem_storage;
     return storage;
+}
+
+static inline const PilotSdk *pilot_sdk_bind(PilotSdk *storage, const PilotApi *api) {
+    return pilot_sdk_bind_cp(storage, api, NULL);
 }
 #endif
