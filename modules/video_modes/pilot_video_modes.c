@@ -886,8 +886,40 @@ static const char *apply_6k_ap(int enable) {
     if (!base) return "LIBMPR_NOT_FOUND";
     static const u8 dim_4k[4] = {0x00, 0x0F, 0x70, 0x08};
     static const u8 dim_6k[4] = {0x80, 0x16, 0xA8, 0x0C};
-    return apply_libmpr_item(base + MPR_ROW5_OFF, MPR_ROW5_OFF,
-                             enable ? dim_4k : dim_6k, enable ? dim_6k : dim_4k, 4u, NULL);
+    const char *rc = apply_libmpr_item(base + MPR_ROW5_OFF, MPR_ROW5_OFF,
+                                       enable ? dim_4k : dim_6k,
+                                       enable ? dim_6k : dim_4k, 4u, NULL);
+    if (strcmp(rc, "APPLY_OK") != 0) return rc;
+
+    /* Reuse the nine verified writer sites in AL6K_57K_LIBMPR, selecting the
+     * 5760x3240 dimensions for this mode while keeping the UHD profile IDs.
+     * apply_libmpr_item records every change in the transition journal. */
+    static const u64 writer_sites[] = {
+        0x1ec1b8ULL, 0x1ec1bcULL, 0x1ec2e8ULL, 0x1ec2ecULL,
+        0x1ed78cULL, 0x1ef400ULL, 0x1ef828ULL, 0x1ef874ULL, 0x1efa00ULL
+    };
+    static const u8 height_6k[4] = {0x05, 0x95, 0x81, 0x52}; /* movz w5, #3240 */
+    size_t found = 0;
+    for (size_t site = 0; site < sizeof(writer_sites) / sizeof(writer_sites[0]); ++site) {
+        const al6k_ap_patch_t *item = NULL;
+        for (size_t i = 0; i < AL6K_57K_LIBMPR_COUNT; ++i) {
+            if (AL6K_57K_LIBMPR[i].addr == writer_sites[site]) {
+                item = &AL6K_57K_LIBMPR[i];
+                break;
+            }
+        }
+        if (!item) return "6K_WRITER_SITE_MISSING";
+        const u8 *replacement = item->new_b;
+        if (writer_sites[site] == 0x1ec1b8ULL || writer_sites[site] == 0x1ec2e8ULL)
+            replacement = height_6k;
+        rc = apply_libmpr_item(base + item->addr, item->addr,
+                               enable ? item->old_b : replacement,
+                               enable ? replacement : item->old_b,
+                               item->len, NULL);
+        if (strcmp(rc, "APPLY_OK") != 0) return rc;
+        ++found;
+    }
+    return found == 9u ? "APPLY_OK" : "6K_WRITER_SITE_COUNT";
 }
 
 static const char *apply_6k_avcam(int enable) {
