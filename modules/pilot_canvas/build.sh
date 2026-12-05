@@ -19,6 +19,7 @@ SRCS=(
     canvas_scope_widget.c
     canvas_focal_widget.c
     canvas_status_widget.c
+    canvas_mon_widget.c
     canvas_focus_distance_widget.c
     canvas_shutter_input.c
 )

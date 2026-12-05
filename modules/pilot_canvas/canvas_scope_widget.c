@@ -22,6 +22,7 @@
 static const int k_scope_w[3] = { 196, 268, 336 };
 static const int k_scope_h[3] = { 100, 136, 170 };
 static const char *const k_size_choices[3] = { "小", "中", "大" };
+static const char *const k_mon_size_choices[MON_MENU_SIZE_COUNT] = { "小", "中", "大" };
 
 typedef enum {
     SCOPE_MODE_RGB_PARADE = 0,
@@ -496,6 +497,11 @@ static void on_scope_status_opt(PilotUiOption *opt, void *user);
 static void on_scope_status_size_opt(PilotUiOption *opt, void *user);
 static void on_scope_status_lock_opt(PilotUiOption *opt, void *user);
 static void on_scope_disp_opt(PilotUiOption *opt, void *user);
+static void on_mon_enabled_opt(PilotUiOption *opt, void *user);
+static void on_mon_size_opt(PilotUiOption *opt, void *user);
+static void on_mon_toggle_opt(PilotUiOption *opt, void *user);
+static void on_mon_showall_opt(PilotUiOption *opt, void *user);
+static void on_mon_lock_opt(PilotUiOption *opt, void *user);
 
 static const char *const k_onoff_choices[2] = { "关闭", "开启" };
 
@@ -617,6 +623,140 @@ static void on_focus_distance_opt(PilotUiOption *opt, void *user)
     canvas_config_mark_dirty();
 }
 
+static PilotUiOption g_sub_mon_opts[] = {
+    {
+        .label        = "显示监视器",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 1,
+        .choices      = k_onoff_choices,
+        .choice_count = 2,
+        .on_change    = on_mon_enabled_opt,
+    },
+    {
+        .label        = "字号",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 0,
+        .choices      = k_mon_size_choices,
+        .choice_count = MON_MENU_SIZE_COUNT,
+        .on_change    = on_mon_size_opt,
+    },
+    {
+        .label        = "锁定位置",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 0,
+        .choices      = k_lock_choices,
+        .choice_count = 2,
+        .on_change    = on_mon_lock_opt,
+    },
+    {
+        .label        = "温度",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 1,
+        .choices      = k_onoff_choices,
+        .choice_count = 2,
+        .on_change    = on_mon_toggle_opt,
+        .user         = (void *)(MON_SHOW_TEMP),
+    },
+    {
+        .label        = "电量",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 1,
+        .choices      = k_onoff_choices,
+        .choice_count = 2,
+        .on_change    = on_mon_toggle_opt,
+        .user         = (void *)(MON_SHOW_BATT),
+    },
+    {
+        .label        = "CPU",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 1,
+        .choices      = k_onoff_choices,
+        .choice_count = 2,
+        .on_change    = on_mon_toggle_opt,
+        .user         = (void *)(MON_SHOW_CPU),
+    },
+    {
+        .label        = "内存 RAM",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 1,
+        .choices      = k_onoff_choices,
+        .choice_count = 2,
+        .on_change    = on_mon_toggle_opt,
+        .user         = (void *)(MON_SHOW_MEM),
+    },
+    {
+        .label        = "缓存占用",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 1,
+        .choices      = k_onoff_choices,
+        .choice_count = 2,
+        .on_change    = on_mon_toggle_opt,
+        .user         = (void *)(MON_SHOW_CARD),
+    },
+    {
+        .label        = "全部显示",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 1,
+        .choices      = k_onoff_choices,
+        .choice_count = 2,
+        .on_change    = on_mon_showall_opt,
+    },
+};
+
+static void on_mon_enabled_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (!opt) return;
+    canvas_mon_widget_set_enabled(opt->value ? 1 : 0, 1);
+    canvas_config_mark_dirty();
+}
+
+static void on_mon_size_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (!opt) return;
+    int sz = opt->value;
+    if (sz < 0) sz = 0;
+    if (sz >= MON_MENU_SIZE_COUNT) sz = MON_MENU_SIZE_COUNT - 1;
+    canvas_mon_widget_set_size(sz, 1);
+    canvas_config_mark_dirty();
+}
+
+static void on_mon_lock_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (!opt) return;
+    canvas_mon_widget_set_locked(opt->value ? 1 : 0);
+    canvas_config_mark_dirty();
+}
+
+static void on_mon_toggle_opt(PilotUiOption *opt, void *user)
+{
+    if (!opt) return;
+    int bit = (int)(long)user;
+    int mask = canvas_mon_widget_get_show();
+    if (opt->value)
+        mask |= bit;
+    else
+        mask &= ~bit;
+    canvas_mon_widget_set_show(mask, 1);
+    canvas_config_mark_dirty();
+}
+
+static void on_mon_showall_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (!opt) return;
+    int mask = opt->value ? MON_SHOW_ALL : 0;
+    canvas_mon_widget_set_show(mask, 1);
+    g_sub_mon_opts[3].value = (mask & MON_SHOW_TEMP) ? 1 : 0;
+    g_sub_mon_opts[4].value = (mask & MON_SHOW_BATT) ? 1 : 0;
+    g_sub_mon_opts[5].value = (mask & MON_SHOW_CPU) ? 1 : 0;
+    g_sub_mon_opts[6].value = (mask & MON_SHOW_MEM) ? 1 : 0;
+    g_sub_mon_opts[7].value = (mask & MON_SHOW_CARD) ? 1 : 0;
+    canvas_config_mark_dirty();
+}
+
 static PilotUiOption g_scope_options[] = {
     {
         .label       = "示波器",
@@ -654,6 +794,12 @@ static PilotUiOption g_scope_options[] = {
         .choices      = k_onoff_choices,
         .choice_count = 2,
         .on_change    = on_focus_distance_opt,
+    },
+    {
+        .label       = "监控",
+        .kind        = PILOT_UI_OPT_SUBMENU,
+        .sub_options = g_sub_mon_opts,
+        .sub_count   = sizeof(g_sub_mon_opts) / sizeof(g_sub_mon_opts[0]),
     },
 };
 
@@ -823,6 +969,10 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
     int apply_status_sz   = -1;
     int apply_status_lock = -1;
     int apply_focus_distance = -1;
+    int apply_mon_en = -1;
+    int apply_mon_sz = -1;
+    int apply_mon_show = -1;
+    int apply_mon_lock = -1;
     pthread_mutex_lock(&g_scope_lock);
     if (strcmp(key, "mode") == 0 && v >= 0 && v < SCOPE_MODE_COUNT) {
         g_scope_mode = v;
@@ -861,6 +1011,25 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         g_disp_sep = v ? 1 : 0;
         g_sub_global_opts[0].value = g_disp_sep;
         apply_always = !g_disp_sep;
+    } else if (strcmp(key, "mon_enabled") == 0) {
+        apply_mon_en = v ? 1 : 0;
+        g_sub_mon_opts[0].value = apply_mon_en;
+    } else if (strcmp(key, "mon_size") == 0 && v >= 0 &&
+               v < MON_MENU_SIZE_COUNT) {
+        apply_mon_sz = v;
+        g_sub_mon_opts[1].value = v;
+    } else if (strcmp(key, "mon_show") == 0 && v >= 0 &&
+               v <= (int)MON_SHOW_ALL) {
+        apply_mon_show = v;
+        g_sub_mon_opts[3].value = (v & (int)MON_SHOW_TEMP) ? 1 : 0;
+        g_sub_mon_opts[4].value = (v & (int)MON_SHOW_BATT) ? 1 : 0;
+        g_sub_mon_opts[5].value = (v & (int)MON_SHOW_CPU) ? 1 : 0;
+        g_sub_mon_opts[6].value = (v & (int)MON_SHOW_MEM) ? 1 : 0;
+        g_sub_mon_opts[7].value = (v & (int)MON_SHOW_CARD) ? 1 : 0;
+        g_sub_mon_opts[8].value = (v == (int)MON_SHOW_ALL) ? 1 : 0;
+    } else if (strcmp(key, "mon_lock") == 0) {
+        apply_mon_lock = v ? 1 : 0;
+        g_sub_mon_opts[2].value = apply_mon_lock;
     } else if (strcmp(key, "lock") == 0 || strcmp(key, "scope_lock") == 0) {
         g_scope_locked = v ? 1 : 0;
         g_sub_scope_opts[4].value = g_scope_locked;
@@ -880,6 +1049,14 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         canvas_status_widget_set_locked(apply_status_lock);
     if (apply_focus_distance >= 0)
         canvas_focus_distance_widget_set_enabled(apply_focus_distance, 0);
+    if (apply_mon_en >= 0)
+        canvas_mon_widget_set_enabled(apply_mon_en, 0);
+    if (apply_mon_sz >= 0)
+        canvas_mon_widget_set_size(apply_mon_sz, 0);
+    if (apply_mon_show >= 0)
+        canvas_mon_widget_set_show(apply_mon_show, 0);
+    if (apply_mon_lock >= 0)
+        canvas_mon_widget_set_locked(apply_mon_lock);
     if (apply_always >= 0)
         canvas_set_always_on(apply_always);
     if (apply_scope_lock >= 0 && g_scope_panel)
@@ -904,9 +1081,14 @@ static int scope_on_cfg_save(PilotPanel *panel, char *buf, size_t cap)
     int stz = canvas_status_widget_get_size();
     int stl = canvas_status_widget_is_locked();
     int fd = canvas_focus_distance_widget_is_enabled();
+    int moen = canvas_mon_widget_is_enabled();
+    int mosz = canvas_mon_widget_get_size();
+    int moshow = canvas_mon_widget_get_show();
+    int molock = canvas_mon_widget_is_locked();
     return snprintf(buf, cap,
-                    "mode=%d\nscope_size=%d\nfc=%d\nfocal=%d\nfocal_lock=%d\nstatus=%d\nstatus_size=%d\nstatus_lock=%d\ngamma=%d\nwb=%d\ndisp_sep=%d\nscope_lock=%d\nfocus_distance=%d\n",
-                    m, ssz, fc, fm, fl, se, stz, stl, g, w, ds, sl, fd);
+                    "mode=%d\nscope_size=%d\nfc=%d\nfocal=%d\nfocal_lock=%d\nstatus=%d\nstatus_size=%d\nstatus_lock=%d\ngamma=%d\nwb=%d\ndisp_sep=%d\nscope_lock=%d\nfocus_distance=%d\nmon_enabled=%d\nmon_size=%d\nmon_show=%d\nmon_lock=%d\n",
+                    m, ssz, fc, fm, fl, se, stz, stl, g, w, ds, sl, fd,
+                    moen, mosz, moshow, molock);
 }
 
 void canvas_scope_widget_init(void)
@@ -980,6 +1162,21 @@ void canvas_scope_widget_init(void)
 
     g_sub_global_opts[0].label   = cs->opt_disp_mode;
     g_sub_global_opts[0].choices = cs->disp_choices;
+
+    /* Monitor submenu: labels are literal Chinese already; only the choice
+     * tables and the current values need syncing with the widget state. */
+    g_sub_mon_opts[0].value = canvas_mon_widget_is_enabled() ? 1 : 0;
+    g_sub_mon_opts[1].value = canvas_mon_widget_get_size();
+    g_sub_mon_opts[2].value = canvas_mon_widget_is_locked() ? 1 : 0;
+    {
+        int mask = canvas_mon_widget_get_show();
+        g_sub_mon_opts[3].value = (mask & (int)MON_SHOW_TEMP) ? 1 : 0;
+        g_sub_mon_opts[4].value = (mask & (int)MON_SHOW_BATT) ? 1 : 0;
+        g_sub_mon_opts[5].value = (mask & (int)MON_SHOW_CPU) ? 1 : 0;
+        g_sub_mon_opts[6].value = (mask & (int)MON_SHOW_MEM) ? 1 : 0;
+        g_sub_mon_opts[7].value = (mask & (int)MON_SHOW_CARD) ? 1 : 0;
+        g_sub_mon_opts[8].value = (mask == (int)MON_SHOW_ALL) ? 1 : 0;
+    }
 
     (void)pilot_ui_register_options(
         "pilot_canvas.so",
