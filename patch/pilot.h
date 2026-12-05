@@ -1,6 +1,8 @@
 #ifndef PILOT_H
 #define PILOT_H
 
+#include "pilot_model.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -143,7 +145,13 @@ typedef struct PilotApi {
 
 typedef PilotStatus (*PilotModuleInit)(const PilotApi *api);
 
-const PilotApi *pilot_a6700_get_api(void);
+const PilotApi *PILOT_GET_API_FN(void);
+
+/* Optional module model tag for cross-body isolation checks.
+ * Compile the module with the same PILOT_MODEL_* macro as the framework. */
+#define PILOT_DECLARE_MODULE_MODEL() \
+    __attribute__((visibility("default"), used)) \
+    const char PILOT_MODULE_MODEL_FN[] = PILOT_MODEL_ID
 
 #ifdef __cplusplus
 }

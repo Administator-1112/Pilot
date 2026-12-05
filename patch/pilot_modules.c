@@ -128,10 +128,43 @@ static int valid_filename(const char *name)
 
 static void module_log(const char *message)
 {
-    const PilotApi *api = pilot_a6700_get_api();
+    const PilotApi *api = PILOT_GET_API_FN();
     if (api && api->log && api->log->print)
         (void)api->log->print(message);
 }
+
+#ifndef PILOT_MODEL_A6700
+static const char *const pilot_known_model_ids[] = PILOT_MODEL_IDS;
+
+/* Check the per-body model tag before calling pilot_module_init().
+ * Enabled on non-default bodies (e.g. A7C2) so an untagged or wrong-body
+ * module cannot be loaded by mistake, while keeping the A6700 DSO unchanged. */
+static int module_model_matches(void *handle,
+                                char *found_out,
+                                size_t found_capacity)
+{
+    if (found_out && found_capacity) found_out[0] = '\0';
+    if (dlsym(handle, PILOT_MODULE_MODEL_SYMBOL)) return 1;
+
+    for (size_t i = 0; pilot_known_model_ids[i]; ++i) {
+        const char *model_id = pilot_known_model_ids[i];
+        if (strcmp(model_id, PILOT_MODEL_ID) == 0) continue;
+        char candidate[64];
+        int length = snprintf(candidate, sizeof(candidate), "%s%s",
+                              PILOT_MODULE_MODEL_PREFIX, model_id);
+        if (length <= 0 || (size_t)length >= sizeof(candidate)) continue;
+        if (dlsym(handle, candidate)) {
+            if (found_out && found_capacity)
+                snprintf(found_out, found_capacity, "%s", model_id);
+            return 0;
+        }
+    }
+
+    if (found_out && found_capacity)
+        snprintf(found_out, found_capacity, "%s", "none");
+    return 0;
+}
+#endif
 
 /* Per-module lines must carry the manifest name: the main log has no other
  * way to tell which module succeeded or failed. Prefixing here keeps every
@@ -426,6 +459,19 @@ void pilot_load_modules(void)
             traversal_complete = 0;
             break;
         }
+
+#ifndef PILOT_MODEL_A6700
+        char found_model[32];
+        if (!module_model_matches(handle, found_model, sizeof(found_model))) {
+            module_log_named(names[i],
+                             "Pilot module model mismatch expected=%s found=%s; module skipped",
+                             PILOT_MODEL_ID,
+                             found_model[0] ? found_model : "unknown");
+            if (g_pilot.module_count < PILOT_MODULE_MAX_COUNT)
+                g_pilot.module_handles[g_pilot.module_count++] = handle;
+            continue;
+        }
+#endif
 
         void *symbol = dlsym(handle, PILOT_MODULE_INIT_SYMBOL);
         PilotModuleInit init = 0;

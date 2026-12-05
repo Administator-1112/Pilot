@@ -21,9 +21,15 @@
 #define PILOT_CP_PCIDMA_WR 1u
 #define PILOT_CP_IMAGE_RO_END 0x01000000ull
 #define PILOT_CP_CODE_START   0x00128000ull
+#ifdef PILOT_MODEL_A7C2
+#define PILOT_CP_CODE_END     0x010C6B84ull
+#define PILOT_CP_SELF_START   0x00C63EA4ull
+#define PILOT_CP_SELF_END     0x00C64240ull
+#else
 #define PILOT_CP_CODE_END     0x011D8000ull
 #define PILOT_CP_SELF_START   0x00C12D68ull
 #define PILOT_CP_SELF_END     0x00C12FC0ull
+#endif
 #define PILOT_CP_UIPC_ROUTE          0x90030001u
 #define PILOT_CP_UIPC_CMD            0x7Eu
 #define PILOT_CP_UIPC_VER_V3         3u
@@ -33,7 +39,11 @@
 #define PILOT_CP_UIPC_V4_INLINE_MAX  2048u
 #define PILOT_CP_UIPC_BYTES          20u
 #define PILOT_CP_UIPC_TIMEOUT        1000
+#ifdef PILOT_MODEL_A7C2
+#define PILOT_CP_UIPC_STAT_VA        0x00C64220ull
+#else
 #define PILOT_CP_UIPC_STAT_VA        0x00C12FA0ull
+#endif
 #define PILOT_CP_UIPC_MAGIC          0x50544348u
 #define PILOT_CP_UIPC_WAIT_US        1000000u
 #define PILOT_CP_UIPC_FAST_STEP_US   200u
