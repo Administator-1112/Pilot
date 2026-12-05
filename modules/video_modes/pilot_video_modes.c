@@ -769,12 +769,6 @@ static const char *apply_cp_dma_table_ex(const PilotApi *api,
     return "APPLY_OK";
 }
 
-static const char *apply_cp_dma_table(const PilotApi *api,
-                                      const struct cp_2k_patch *tbl, size_t n_dma,
-                                      int enable, u32 *applied, u32 *skipped) {
-    return apply_cp_dma_table_ex(api, tbl, n_dma, enable, 0, 0, applied, skipped);
-}
-
 static const char *apply_cp_uipc_table(const PilotApi *api,
                                        const struct cp_2k_patch *tbl, size_t n_uipc,
                                        int enable, u32 *applied, u32 *skipped) {
@@ -816,19 +810,14 @@ static const char *apply_og2k_cp_uipc(const PilotApi *api, int enable, u32 *appl
  * ========================================================================= */
 static int run_1080os(const PilotApi *api, int enable) {
     u32 w = 0, sk = 0;
-    /* Patch cold UIPC tables FIRST, live DRVREC_idx10 DMA LAST (right before 0xCA)
-     * to eliminate mid-stream debayer glitches. */
     const char *u = apply_cp_uipc_table(api, CP_1080OS_UIPC,
                                         sizeof(CP_1080OS_UIPC) / sizeof(CP_1080OS_UIPC[0]),
                                         enable, &w, &sk);
-    const char *d = strcmp(u, "APPLY_OK") == 0 ? apply_cp_dma_table(api, CP_1080OS_DMA,
-                                       sizeof(CP_1080OS_DMA) / sizeof(CP_1080OS_DMA[0]),
-                                       enable, &w, &sk) : "SKIP";
     char line[192];
-    snprintf(line, sizeof(line), "VMOD_1080OS en=%d dma=%s uipc=%s w=%u sk=%u",
-             enable, d, u, w, sk);
+    snprintf(line, sizeof(line), "VMOD_1080OS en=%d uipc=%s w=%u sk=%u",
+             enable, u, w, sk);
     pm_emit_log(api, line);
-    return (strcmp(d, "APPLY_OK") == 0) && (strcmp(u, "APPLY_OK") == 0);
+    return strcmp(u, "APPLY_OK") == 0;
 }
 
 static const char *apply_og2k_cp_idx5(const PilotApi *api, int enable, u32 *applied, u32 *skipped) {
@@ -1999,12 +1988,8 @@ static int check_cp_reset_to_stock(const PilotApi *api, int mode) {
     }
 
     if (mode == VMODE_1080OS) {
-        u8 b_dma[4] = {0}, b_uipc[4] = {0};
-        const struct cp_2k_patch *p_dma  = &CP_1080OS_DMA[0];
+        u8 b_uipc[4] = {0};
         const struct cp_2k_patch *p_uipc = &CP_1080OS_UIPC[0];
-        if (api->cp_mem->read(p_dma->va, b_dma, p_dma->len) == PILOT_STATUS_OK &&
-            memcmp(b_dma, p_dma->stock, p_dma->len) == 0)
-            return 1;
         if (api->cp_mem->read(p_uipc->va, b_uipc, p_uipc->len) == PILOT_STATUS_OK &&
             memcmp(b_uipc, p_uipc->stock, p_uipc->len) == 0)
             return 1;
