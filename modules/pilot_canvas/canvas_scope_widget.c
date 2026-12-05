@@ -23,6 +23,7 @@ static const int k_scope_w[3] = { 196, 268, 336 };
 static const int k_scope_h[3] = { 100, 136, 170 };
 static const char *const k_size_choices[3] = { "小", "中", "大" };
 static const char *const k_mon_size_choices[MON_MENU_SIZE_COUNT] = { "小", "中", "大" };
+static const char *const k_mon_style_choices[MON_MENU_STYLE_COUNT] = { "紧凑", "展开" };
 
 typedef enum {
     SCOPE_MODE_RGB_PARADE = 0,
@@ -493,11 +494,9 @@ static void on_scope_lock_opt(PilotUiOption *opt, void *user);
 static void on_scope_fc_opt(PilotUiOption *opt, void *user);
 static void on_scope_focal_mode_opt(PilotUiOption *opt, void *user);
 static void on_scope_focal_lock_opt(PilotUiOption *opt, void *user);
-static void on_scope_status_opt(PilotUiOption *opt, void *user);
-static void on_scope_status_size_opt(PilotUiOption *opt, void *user);
-static void on_scope_status_lock_opt(PilotUiOption *opt, void *user);
 static void on_scope_disp_opt(PilotUiOption *opt, void *user);
 static void on_mon_enabled_opt(PilotUiOption *opt, void *user);
+static void on_mon_style_opt(PilotUiOption *opt, void *user);
 static void on_mon_size_opt(PilotUiOption *opt, void *user);
 static void on_mon_toggle_opt(PilotUiOption *opt, void *user);
 static void on_mon_showall_opt(PilotUiOption *opt, void *user);
@@ -578,33 +577,6 @@ static PilotUiOption g_sub_focal_opts[] = {
     },
 };
 
-static PilotUiOption g_sub_status_opts[] = {
-    {
-        .label        = "显示状态条",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 0,
-        .choices      = k_onoff_choices,
-        .choice_count = 2,
-        .on_change    = on_scope_status_opt,
-    },
-    {
-        .label        = "尺寸",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 0,
-        .choices      = k_size_choices,
-        .choice_count = 3,
-        .on_change    = on_scope_status_size_opt,
-    },
-    {
-        .label        = "锁定位置",
-        .kind         = PILOT_UI_OPT_ENUM,
-        .value        = 0,
-        .choices      = k_lock_choices,
-        .choice_count = 2,
-        .on_change    = on_scope_status_lock_opt,
-    },
-};
-
 static PilotUiOption g_sub_global_opts[] = {
     {
         .label        = "显示方式",
@@ -631,6 +603,14 @@ static PilotUiOption g_sub_mon_opts[] = {
         .choices      = k_onoff_choices,
         .choice_count = 2,
         .on_change    = on_mon_enabled_opt,
+    },
+    {
+        .label        = "样式",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = MON_STYLE_COMPACT,
+        .choices      = k_mon_style_choices,
+        .choice_count = MON_MENU_STYLE_COUNT,
+        .on_change    = on_mon_style_opt,
     },
     {
         .label        = "字号",
@@ -703,11 +683,38 @@ static PilotUiOption g_sub_mon_opts[] = {
     },
 };
 
+/* Index constants for the monitor submenu, so the load/save/refresh code does
+ * not depend on hand-counted magic numbers. */
+enum {
+    MON_OPT_ENABLED = 0,
+    MON_OPT_STYLE,
+    MON_OPT_SIZE,
+    MON_OPT_LOCK,
+    MON_OPT_TEMP,
+    MON_OPT_BATT,
+    MON_OPT_CPU,
+    MON_OPT_MEM,
+    MON_OPT_CARD,
+    MON_OPT_ALL,
+    MON_OPT_COUNT
+};
+
 static void on_mon_enabled_opt(PilotUiOption *opt, void *user)
 {
     (void)user;
     if (!opt) return;
     canvas_mon_widget_set_enabled(opt->value ? 1 : 0, 1);
+    canvas_config_mark_dirty();
+}
+
+static void on_mon_style_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (!opt) return;
+    int st = opt->value;
+    if (st < 0) st = 0;
+    if (st >= MON_MENU_STYLE_COUNT) st = MON_MENU_STYLE_COUNT - 1;
+    canvas_mon_widget_set_style(st, 1);
     canvas_config_mark_dirty();
 }
 
@@ -749,12 +756,29 @@ static void on_mon_showall_opt(PilotUiOption *opt, void *user)
     if (!opt) return;
     int mask = opt->value ? MON_SHOW_ALL : 0;
     canvas_mon_widget_set_show(mask, 1);
-    g_sub_mon_opts[3].value = (mask & MON_SHOW_TEMP) ? 1 : 0;
-    g_sub_mon_opts[4].value = (mask & MON_SHOW_BATT) ? 1 : 0;
-    g_sub_mon_opts[5].value = (mask & MON_SHOW_CPU) ? 1 : 0;
-    g_sub_mon_opts[6].value = (mask & MON_SHOW_MEM) ? 1 : 0;
-    g_sub_mon_opts[7].value = (mask & MON_SHOW_CARD) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_TEMP].value = (mask & MON_SHOW_TEMP) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_BATT].value = (mask & MON_SHOW_BATT) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_CPU].value  = (mask & MON_SHOW_CPU) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_MEM].value  = (mask & MON_SHOW_MEM) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_CARD].value = (mask & MON_SHOW_CARD) ? 1 : 0;
     canvas_config_mark_dirty();
+}
+
+/* Mirror the widget state back into the menu values.  Called after a config
+ * load and from the periodic refresh so menu and panel never disagree. */
+static void mon_menu_sync_from_widget(void)
+{
+    int mask = canvas_mon_widget_get_show();
+    g_sub_mon_opts[MON_OPT_ENABLED].value = canvas_mon_widget_is_enabled() ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_STYLE].value   = canvas_mon_widget_get_style();
+    g_sub_mon_opts[MON_OPT_SIZE].value    = canvas_mon_widget_get_size();
+    g_sub_mon_opts[MON_OPT_LOCK].value    = canvas_mon_widget_is_locked() ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_TEMP].value    = (mask & MON_SHOW_TEMP) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_BATT].value    = (mask & MON_SHOW_BATT) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_CPU].value     = (mask & MON_SHOW_CPU) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_MEM].value     = (mask & MON_SHOW_MEM) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_CARD].value    = (mask & MON_SHOW_CARD) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_ALL].value     = (mask == (int)MON_SHOW_ALL) ? 1 : 0;
 }
 
 static PilotUiOption g_scope_options[] = {
@@ -775,12 +799,6 @@ static PilotUiOption g_scope_options[] = {
         .kind        = PILOT_UI_OPT_SUBMENU,
         .sub_options = g_sub_focal_opts,
         .sub_count   = sizeof(g_sub_focal_opts) / sizeof(g_sub_focal_opts[0]),
-    },
-    {
-        .label       = "状态条",
-        .kind        = PILOT_UI_OPT_SUBMENU,
-        .sub_options = g_sub_status_opts,
-        .sub_count   = sizeof(g_sub_status_opts) / sizeof(g_sub_status_opts[0]),
     },
     {
         .label       = "全局显示",
@@ -918,30 +936,6 @@ static void on_scope_focal_lock_opt(PilotUiOption *opt, void *user)
     canvas_config_mark_dirty();
 }
 
-static void on_scope_status_opt(PilotUiOption *opt, void *user)
-{
-    (void)user;
-    if (!opt) return;
-    canvas_status_widget_set_enabled(opt->value ? 1 : 0, 1);
-    canvas_config_mark_dirty();
-}
-
-static void on_scope_status_size_opt(PilotUiOption *opt, void *user)
-{
-    (void)user;
-    if (!opt) return;
-    canvas_status_widget_set_size(opt->value, 1);
-    canvas_config_mark_dirty();
-}
-
-static void on_scope_status_lock_opt(PilotUiOption *opt, void *user)
-{
-    (void)user;
-    if (!opt) return;
-    canvas_status_widget_set_locked(opt->value ? 1 : 0);
-    canvas_config_mark_dirty();
-}
-
 static void scope_on_tap(PilotPanel *panel)
 {
     pthread_mutex_lock(&g_scope_lock);
@@ -965,11 +959,9 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
     int apply_scope_lock  = -1;
     int apply_focal_mode  = -1;
     int apply_focal_lock  = -1;
-    int apply_status_en   = -1;
-    int apply_status_sz   = -1;
-    int apply_status_lock = -1;
     int apply_focus_distance = -1;
     int apply_mon_en = -1;
+    int apply_mon_style = -1;
     int apply_mon_sz = -1;
     int apply_mon_show = -1;
     int apply_mon_lock = -1;
@@ -990,14 +982,12 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         apply_focal_lock = v ? 1 : 0;
         g_sub_focal_opts[1].value = apply_focal_lock;
     } else if (strcmp(key, "status") == 0) {
-        apply_status_en = v ? 1 : 0;
-        g_sub_status_opts[0].value = apply_status_en;
+        /* Legacy status-bar keys now drive the compact monitor style. */
+        apply_mon_en = v ? 1 : 0;
     } else if (strcmp(key, "status_size") == 0 && v >= 0 && v <= 2) {
-        apply_status_sz = v;
-        g_sub_status_opts[1].value = v;
+        apply_mon_sz = v;
     } else if (strcmp(key, "status_lock") == 0) {
-        apply_status_lock = v ? 1 : 0;
-        g_sub_status_opts[2].value = apply_status_lock;
+        apply_mon_lock = v ? 1 : 0;
     } else if (strcmp(key, "focus_distance") == 0) {
         apply_focus_distance = v ? 1 : 0;
         g_scope_options[5].value = apply_focus_distance;
@@ -1013,23 +1003,17 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         apply_always = !g_disp_sep;
     } else if (strcmp(key, "mon_enabled") == 0) {
         apply_mon_en = v ? 1 : 0;
-        g_sub_mon_opts[0].value = apply_mon_en;
+    } else if (strcmp(key, "mon_style") == 0 && v >= 0 &&
+               v < MON_MENU_STYLE_COUNT) {
+        apply_mon_style = v;
     } else if (strcmp(key, "mon_size") == 0 && v >= 0 &&
                v < MON_MENU_SIZE_COUNT) {
         apply_mon_sz = v;
-        g_sub_mon_opts[1].value = v;
     } else if (strcmp(key, "mon_show") == 0 && v >= 0 &&
                v <= (int)MON_SHOW_ALL) {
         apply_mon_show = v;
-        g_sub_mon_opts[3].value = (v & (int)MON_SHOW_TEMP) ? 1 : 0;
-        g_sub_mon_opts[4].value = (v & (int)MON_SHOW_BATT) ? 1 : 0;
-        g_sub_mon_opts[5].value = (v & (int)MON_SHOW_CPU) ? 1 : 0;
-        g_sub_mon_opts[6].value = (v & (int)MON_SHOW_MEM) ? 1 : 0;
-        g_sub_mon_opts[7].value = (v & (int)MON_SHOW_CARD) ? 1 : 0;
-        g_sub_mon_opts[8].value = (v == (int)MON_SHOW_ALL) ? 1 : 0;
     } else if (strcmp(key, "mon_lock") == 0) {
         apply_mon_lock = v ? 1 : 0;
-        g_sub_mon_opts[2].value = apply_mon_lock;
     } else if (strcmp(key, "lock") == 0 || strcmp(key, "scope_lock") == 0) {
         g_scope_locked = v ? 1 : 0;
         g_sub_scope_opts[4].value = g_scope_locked;
@@ -1041,22 +1025,19 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         canvas_focal_widget_set_mode(apply_focal_mode, 0);
     if (apply_focal_lock >= 0)
         canvas_focal_widget_set_locked(apply_focal_lock);
-    if (apply_status_en >= 0)
-        canvas_status_widget_set_enabled(apply_status_en, 0);
-    if (apply_status_sz >= 0)
-        canvas_status_widget_set_size(apply_status_sz, 0);
-    if (apply_status_lock >= 0)
-        canvas_status_widget_set_locked(apply_status_lock);
     if (apply_focus_distance >= 0)
         canvas_focus_distance_widget_set_enabled(apply_focus_distance, 0);
     if (apply_mon_en >= 0)
         canvas_mon_widget_set_enabled(apply_mon_en, 0);
+    if (apply_mon_style >= 0)
+        canvas_mon_widget_set_style(apply_mon_style, 0);
     if (apply_mon_sz >= 0)
         canvas_mon_widget_set_size(apply_mon_sz, 0);
     if (apply_mon_show >= 0)
         canvas_mon_widget_set_show(apply_mon_show, 0);
     if (apply_mon_lock >= 0)
         canvas_mon_widget_set_locked(apply_mon_lock);
+    mon_menu_sync_from_widget();
     if (apply_always >= 0)
         canvas_set_always_on(apply_always);
     if (apply_scope_lock >= 0 && g_scope_panel)
@@ -1077,18 +1058,18 @@ static int scope_on_cfg_save(PilotPanel *panel, char *buf, size_t cap)
     pthread_mutex_unlock(&g_scope_lock);
     int fm  = canvas_focal_widget_get_mode();
     int fl  = canvas_focal_widget_is_locked();
-    int se  = canvas_status_widget_is_enabled();
-    int stz = canvas_status_widget_get_size();
-    int stl = canvas_status_widget_is_locked();
-    int fd = canvas_focus_distance_widget_is_enabled();
-    int moen = canvas_mon_widget_is_enabled();
-    int mosz = canvas_mon_widget_get_size();
+    int fd  = canvas_focus_distance_widget_is_enabled();
+    int moen   = canvas_mon_widget_is_enabled();
+    int mosty  = canvas_mon_widget_get_style();
+    int mosz   = canvas_mon_widget_get_size();
     int moshow = canvas_mon_widget_get_show();
     int molock = canvas_mon_widget_is_locked();
     return snprintf(buf, cap,
-                    "mode=%d\nscope_size=%d\nfc=%d\nfocal=%d\nfocal_lock=%d\nstatus=%d\nstatus_size=%d\nstatus_lock=%d\ngamma=%d\nwb=%d\ndisp_sep=%d\nscope_lock=%d\nfocus_distance=%d\nmon_enabled=%d\nmon_size=%d\nmon_show=%d\nmon_lock=%d\n",
-                    m, ssz, fc, fm, fl, se, stz, stl, g, w, ds, sl, fd,
-                    moen, mosz, moshow, molock);
+                    "mode=%d\nscope_size=%d\nfc=%d\nfocal=%d\nfocal_lock=%d\n"
+                    "gamma=%d\nwb=%d\ndisp_sep=%d\nscope_lock=%d\nfocus_distance=%d\n"
+                    "mon_enabled=%d\nmon_style=%d\nmon_size=%d\nmon_show=%d\nmon_lock=%d\n",
+                    m, ssz, fc, fm, fl, g, w, ds, sl, fd,
+                    moen, mosty, mosz, moshow, molock);
 }
 
 void canvas_scope_widget_init(void)
@@ -1153,30 +1134,12 @@ void canvas_scope_widget_init(void)
     g_sub_focal_opts[1].label   = cs->opt_lock_pos;
     g_sub_focal_opts[1].choices = cs->lock_choices;
 
-    g_sub_status_opts[0].label   = cs->opt_status_show;
-    g_sub_status_opts[0].choices = cs->onoff_choices;
-    g_sub_status_opts[1].label   = cs->opt_size;
-    g_sub_status_opts[1].choices = cs->size_choices;
-    g_sub_status_opts[2].label   = cs->opt_lock_pos;
-    g_sub_status_opts[2].choices = cs->lock_choices;
-
     g_sub_global_opts[0].label   = cs->opt_disp_mode;
     g_sub_global_opts[0].choices = cs->disp_choices;
 
     /* Monitor submenu: labels are literal Chinese already; only the choice
      * tables and the current values need syncing with the widget state. */
-    g_sub_mon_opts[0].value = canvas_mon_widget_is_enabled() ? 1 : 0;
-    g_sub_mon_opts[1].value = canvas_mon_widget_get_size();
-    g_sub_mon_opts[2].value = canvas_mon_widget_is_locked() ? 1 : 0;
-    {
-        int mask = canvas_mon_widget_get_show();
-        g_sub_mon_opts[3].value = (mask & (int)MON_SHOW_TEMP) ? 1 : 0;
-        g_sub_mon_opts[4].value = (mask & (int)MON_SHOW_BATT) ? 1 : 0;
-        g_sub_mon_opts[5].value = (mask & (int)MON_SHOW_CPU) ? 1 : 0;
-        g_sub_mon_opts[6].value = (mask & (int)MON_SHOW_MEM) ? 1 : 0;
-        g_sub_mon_opts[7].value = (mask & (int)MON_SHOW_CARD) ? 1 : 0;
-        g_sub_mon_opts[8].value = (mask == (int)MON_SHOW_ALL) ? 1 : 0;
-    }
+    mon_menu_sync_from_widget();
 
     (void)pilot_ui_register_options(
         "pilot_canvas.so",
