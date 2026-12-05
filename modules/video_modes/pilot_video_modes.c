@@ -727,8 +727,8 @@ row_write_failed:
     return "AVCAM_ROW_WRITE_FAIL";
 }
 
-static u8  g_og2k_dma_saved[22][40];
-static u8  g_og2k_dma_has_saved[22];
+static u8  g_og2k_dma_saved[sizeof(CP_2K_DMA) / sizeof(CP_2K_DMA[0])][40];
+static u8  g_og2k_dma_has_saved[sizeof(CP_2K_DMA) / sizeof(CP_2K_DMA[0])];
 
 static const char *apply_cp_dma_table_ex(const PilotApi *api,
                                          const struct cp_2k_patch *tbl, size_t n_dma,
@@ -798,8 +798,11 @@ static const char *apply_cp_uipc_table(const PilotApi *api,
     return "APPLY_OK";
 }
 
+static int detect_timing_pal(const PilotApi *api);
+
 static const char *apply_og2k_cp_dma(const PilotApi *api, int enable, u32 *applied, u32 *skipped) {
-    return apply_cp_dma_table_ex(api, CP_2K_DMA, sizeof(CP_2K_DMA) / sizeof(CP_2K_DMA[0]),
+    const struct cp_2k_patch *tbl = detect_timing_pal(api) ? CP_2K_DMA_PAL : CP_2K_DMA;
+    return apply_cp_dma_table_ex(api, tbl, sizeof(CP_2K_DMA) / sizeof(CP_2K_DMA[0]),
                                  enable, g_og2k_dma_saved, g_og2k_dma_has_saved, applied, skipped);
 }
 
@@ -1604,6 +1607,148 @@ static void update_format_labels(int mode) {
 }
 
 /* =========================================================================
+ *  Live View Native Movie Spec Text Hook (view_movie_format::update)
+ * ========================================================================= */
+#define APPFW_MOVIE_FMT_VTABLE_UPDATE_OFF 0x4A039C8ULL
+#define APPFW_MOVIE_FMT_UPDATE_ORIG_OFF   0x19989DCULL
+#define APPFW_VIEW_STRING_UPDATE_OFF      0x19A78E8ULL
+#define MOVIE_FMT_VISIBLE_OFF             0x1FCu
+#define MOVIE_FMT_ROW_OFF                 0x200u
+#define MOVIE_FMT_STR_WIDGET_OFF          0x568u
+#define MOVIE_FMT_STR_PARAM_OFF           0x738u /* 0x568 + 0x1D0 */
+#define LV_STR_PARAM_VISIBLE_OFF          0x2Cu
+#define LV_STR_PARAM_RID_OFF              0x30u
+#define LV_STR_PARAM_CSTR_OFF             0x38u
+#define LV_STR_PARAM_ARGC_OFF             0x328u
+
+typedef void (*movie_format_update_fn)(void *widget);
+typedef void (*lv_view_string_update_fn)(void *str_widget);
+
+static movie_format_update_fn g_orig_movie_format_update = 0;
+static int g_movie_fmt_hook_armed = 0;
+static int g_lv_spec_mode = VMODE_STOCK;
+static int g_lv_spec_last_logged_mode = -1;
+static u32 g_lv_spec_last_logged_fmt = UINT32_MAX;
+
+static const char *vmod_lv_spec_label(int mode, u32 fmt) {
+    if (mode == VMODE_OG2K && (fmt == VMOD_FMT_S_HD || fmt == VMOD_FMT_SI_HD))
+        return "2K";
+    if (mode == VMODE_1080OS && (fmt == VMOD_FMT_S_HD || fmt == VMOD_FMT_SI_HD))
+        return "OS";
+    if (mode == VMODE_6K && fmt == VMOD_FMT_HS_4K)
+        return "6K";
+    if (mode == VMODE_OG4K &&
+        (fmt == VMOD_FMT_HS_4K || fmt == VMOD_FMT_S_4K || fmt == VMOD_FMT_SI_4K))
+        return "4G";
+    if (mode == VMODE_OG57K &&
+        (fmt == VMOD_FMT_HS_4K || fmt == VMOD_FMT_S_4K || fmt == VMOD_FMT_SI_4K))
+        return "5G";
+    return 0;
+}
+
+static void vmod_movie_format_update_hook(void *widget) {
+    movie_format_update_fn orig = g_orig_movie_format_update;
+    if (!orig)
+        return;
+
+    int mode = __atomic_load_n(&g_lv_spec_mode, __ATOMIC_ACQUIRE);
+    u64 appfw = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
+    if (!widget || !appfw || mode == VMODE_STOCK) {
+        orig(widget);
+        return;
+    }
+
+    uint8_t *w = (uint8_t *)widget;
+    if (w[MOVIE_FMT_VISIBLE_OFF] == 0u) {
+        orig(widget);
+        return;
+    }
+
+    u32 fmt = read_movie_setting(appfw, kMovieFileFormat.get_value);
+    const char *spec = vmod_lv_spec_label(mode, fmt);
+    if (!spec) {
+        orig(widget);
+        return;
+    }
+
+    /* Force text mode (row=2) during orig() so view_image is hidden and
+     * view_string font/style is prepared, then render spec via setString(cstr). */
+    int32_t orig_row = 0;
+    memcpy(&orig_row, w + MOVIE_FMT_ROW_OFF, sizeof(orig_row));
+    int32_t text_row = 2;
+    memcpy(w + MOVIE_FMT_ROW_OFF, &text_row, sizeof(text_row));
+    orig(widget);
+    memcpy(w + MOVIE_FMT_ROW_OFF, &orig_row, sizeof(orig_row));
+
+    uint8_t *str_widget = w + MOVIE_FMT_STR_WIDGET_OFF;
+    uint8_t *param = w + MOVIE_FMT_STR_PARAM_OFF;
+    uint8_t p_vis = param[LV_STR_PARAM_VISIBLE_OFF];
+    uint32_t p_rid = 0;
+    const char *p_cstr = 0;
+    uint32_t p_argc = 0;
+    memcpy(&p_rid, param + LV_STR_PARAM_RID_OFF, sizeof(p_rid));
+    memcpy(&p_cstr, param + LV_STR_PARAM_CSTR_OFF, sizeof(p_cstr));
+    memcpy(&p_argc, param + LV_STR_PARAM_ARGC_OFF, sizeof(p_argc));
+
+    param[LV_STR_PARAM_VISIBLE_OFF] = 1u;
+    uint32_t no_rid = 0xFFFFFFFFu;
+    uint32_t zero_argc = 0u;
+    memcpy(param + LV_STR_PARAM_RID_OFF, &no_rid, sizeof(no_rid));
+    memcpy(param + LV_STR_PARAM_CSTR_OFF, &spec, sizeof(spec));
+    memcpy(param + LV_STR_PARAM_ARGC_OFF, &zero_argc, sizeof(zero_argc));
+
+    lv_view_string_update_fn str_update =
+        (lv_view_string_update_fn)(uintptr_t)(appfw + APPFW_VIEW_STRING_UPDATE_OFF);
+    str_update(str_widget);
+
+    param[LV_STR_PARAM_VISIBLE_OFF] = p_vis;
+    memcpy(param + LV_STR_PARAM_RID_OFF, &p_rid, sizeof(p_rid));
+    memcpy(param + LV_STR_PARAM_CSTR_OFF, &p_cstr, sizeof(p_cstr));
+    memcpy(param + LV_STR_PARAM_ARGC_OFF, &p_argc, sizeof(p_argc));
+
+    if (g_api && (g_lv_spec_last_logged_mode != mode || g_lv_spec_last_logged_fmt != fmt)) {
+        g_lv_spec_last_logged_mode = mode;
+        g_lv_spec_last_logged_fmt = fmt;
+        char msg[96];
+        snprintf(msg, sizeof(msg), "VMOD_LV_SPEC mode=%d fmt=%u row=%d spec=%s",
+                 mode, fmt, (int)orig_row, spec);
+        pm_emit_log(g_api, msg);
+    }
+}
+
+static void install_movie_format_hook(const PilotApi *api) {
+    if (g_movie_fmt_hook_armed || !api || !api->memory_read || !api->memory_patch)
+        return;
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw)
+        return;
+
+    uintptr_t slot = (uintptr_t)(appfw + APPFW_MOVIE_FMT_VTABLE_UPDATE_OFF);
+    uintptr_t expected = (uintptr_t)(appfw + APPFW_MOVIE_FMT_UPDATE_ORIG_OFF);
+    uintptr_t cur = 0;
+    if (api->memory_read(slot, &cur, sizeof(cur)) != PILOT_STATUS_OK || cur != expected) {
+        pm_emit_log(api, "VMOD_LV_SPEC_HOOK skip=SLOT_MISMATCH");
+        return;
+    }
+
+    __atomic_store_n(&g_appfw_base, appfw, __ATOMIC_RELEASE);
+    g_orig_movie_format_update = (movie_format_update_fn)cur;
+    uintptr_t hook = (uintptr_t)vmod_movie_format_update_hook;
+    if (api->memory_patch(slot, &cur, &hook, sizeof(hook)) == PILOT_STATUS_OK) {
+        g_movie_fmt_hook_armed = 1;
+        pm_emit_log(api, "VMOD_LV_SPEC_HOOK ok=1 slot=0x4a039c8");
+    } else {
+        pm_emit_log(api, "VMOD_LV_SPEC_HOOK skip=PATCH_FAILED");
+    }
+}
+
+static void set_lv_spec_mode(const PilotApi *api, int mode) {
+    __atomic_store_n(&g_lv_spec_mode, mode, __ATOMIC_RELEASE);
+    if (mode != VMODE_STOCK)
+        install_movie_format_hook(api);
+}
+
+/* =========================================================================
  *  Mutually-Exclusive State Machine
  *  (Stock <-> 2K OG <-> 6K <-> 1080p 6K OS <-> 4K OG <-> 5.76K OG)
  * ========================================================================= */
@@ -1688,7 +1833,9 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     int to_al = to_mode == VMODE_OG4K || to_mode == VMODE_OG57K;
     int direct_swap = from_al && to_al;
     u32 original_sysmode = read_appfw_sysmode(api);
-    int did_ps = direct_swap && !is_boot && original_sysmode == 3u;
+    int did_ps = !is_boot && original_sysmode == 3u &&
+                 (direct_swap ||
+                  (!from_al && !to_al && (from_mode == VMODE_1080OS || to_mode == VMODE_1080OS)));
     int in_playback = 0;
     int left_playback = 0;
     size_t playback_writes = 0;
@@ -1742,6 +1889,7 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
         run_appfw_seq(api, APPFW_SEQ_ID_PS_END);
     if (ok) {
         update_format_labels(to_mode);
+        set_lv_spec_mode(api, to_mode);
         __atomic_store_n(&g_active_og_lcd, (to_mode == VMODE_OG4K || to_mode == VMODE_OG57K) ? 1 : 0,
                          __ATOMIC_RELEASE);
     }
@@ -1913,6 +2061,7 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
                        (uses_al && original_sysmode == 3u && read_appfw_sysmode(api) != original_sysmode);
     if (ok) {
         update_format_labels(cur);
+        set_lv_spec_mode(api, cur);
         __atomic_store_n(&g_active_og_lcd, uses_al ? 1 : 0, __ATOMIC_RELEASE);
     }
     int movie_ready = !restore_mode || run_mode_transition(api, original_sysmode);
@@ -2103,6 +2252,7 @@ PilotStatus pilot_module_init(const PilotApi *api) {
     g_desired_mode = saved;
     g_vmode_options[0].value = saved;
     update_format_labels(VMODE_STOCK);
+    set_lv_spec_mode(api, VMODE_STOCK);
 
     PilotStatus ust = pilot_ui_register_options(
         MODULE_SO_NAME,
