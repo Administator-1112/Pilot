@@ -569,45 +569,13 @@ static const char *apply_og2k_ap(int enable) {
         if (strcmp(rc, "APPLY_OK") != 0) return rc;
     }
 
-    /* Playback CompareResolution (0x15e4f4): 1920-wide height eq -> hs. */
-    static const u8 cmp_stock[4] = {0xe0, 0x17, 0x9f, 0x1a};
-    static const u8 cmp_patch[4] = {0xe0, 0x37, 0x9f, 0x1a};
-    const u64 offset = 0x15e4f4ULL;
-    return apply_libmpr_item(base + offset, offset, enable ? cmp_stock : cmp_patch,
-                             enable ? cmp_patch : cmp_stock, 4u, NULL);
-}
-
-static int patch_avcam_phys_idempotent(const PilotApi *api, int fd, u64 off,
-                                       const u8 *exp, const u8 *rep, size_t len) {
-    u64 phys = AVCAM_BASE_PHYS + off;
-    u8 cur[32];
-    memset(cur, 0, sizeof(cur));
-    if (len == 0u || len > sizeof(cur)) return 0;
-    if (pread(fd, cur, len, (off_t)phys) != (ssize_t)len) {
-        if (api) {
-            char line[96];
-            snprintf(line, sizeof(line), "VMOD_PB_ERR off=0x%llx stage=pread_fail", (unsigned long long)off);
-            pm_emit_log(api, line);
-        }
-        return 0;
-    }
-    if (memcmp(cur, rep, len) == 0) return 1;
-    if (memcmp(cur, exp, len) != 0) {
-        if (api) {
-            char line[128];
-            snprintf(line, sizeof(line),
-                     "VMOD_PB_ERR off=0x%llx stage=mismatch cur=%02x%02x%02x%02x exp=%02x%02x%02x%02x",
-                     (unsigned long long)off,
-                     cur[0], cur[1], cur[2], cur[3],
-                     exp[0], exp[1], exp[2], exp[3]);
-            pm_emit_log(api, line);
-        }
-        return 0;
-    }
-    return vmod_patch_avcam(fd, phys, rep, len);
+    /* Playback CompareResolution (0x15e4f4) is applied permanently at boot
+     * by apply_always_on_og_playback() so 2K/4K OG clips play in Stock too. */
+    return "APPLY_OK";
 }
 
 static const char *apply_og2k_avcam(const PilotApi *api, int enable) {
+    (void)api;
     int fd = open("/dev/mem", O_RDWR | O_SYNC);
     if (fd < 0) return "DEVMEM_OPEN_FAIL";
 
@@ -687,44 +655,80 @@ static const char *apply_og2k_avcam(const PilotApi *api, int enable) {
     }
 
     munmap(m, map_len);
-
-    /* Playback fixes for 1920x1280: pbformat (0x115de8), pbaspect (0x23e510), avdec HD (0xc00378) */
-    static const u8 pbf_stock[4] = {0xe1, 0x00, 0x00, 0x54};
-    static const u8 pbf_patch[4] = {0xe3, 0x00, 0x00, 0x54};
-    static const u8 pba_stock[28] = {
-        0xbf, 0xe2, 0x10, 0x71, 0xe0, 0x02, 0x00, 0x54,
-        0xbf, 0xc2, 0x21, 0x71, 0xe0, 0x03, 0x00, 0x54,
-        0x08, 0x1c, 0x82, 0x52, 0xbf, 0x02, 0x08, 0x6b,
-        0x01, 0x06, 0x00, 0x54
-    };
-    static const u8 pba_patch[28] = {
-        0xbf, 0xc2, 0x21, 0x71, 0x20, 0x04, 0x00, 0x54,
-        0x08, 0x1c, 0x82, 0x52, 0xbf, 0x02, 0x08, 0x6b,
-        0x60, 0x00, 0x00, 0x54, 0xbf, 0xe2, 0x10, 0x71,
-        0x42, 0x02, 0x00, 0x54
-    };
-    static const u8 dec_stock[4] = {0x80, 0x07, 0x40, 0x04};
-    static const u8 dec_patch[4] = {0x80, 0x07, 0x00, 0x05};
-
-    int pb_ok = patch_avcam_phys_idempotent(api, fd, 0x115de8ULL,
-                                         enable ? pbf_stock : pbf_patch,
-                                         enable ? pbf_patch : pbf_stock, 4u);
-    pb_ok = pb_ok && patch_avcam_phys_idempotent(api, fd, 0x23e510ULL,
-                                         enable ? pba_stock : pba_patch,
-                                         enable ? pba_patch : pba_stock, 28u);
-    pb_ok = pb_ok && patch_avcam_phys_idempotent(api, fd, 0xc00378ULL,
-                                         enable ? dec_stock : dec_patch,
-                                         enable ? dec_patch : dec_stock, 4u);
-
     close(fd);
     if (cc_count < 100u || avc_count < 100u) return "ROW_COUNT_LOW";
-    if (!pb_ok) return "PB_PATCH_FAIL";
     return "APPLY_OK";
 
 row_write_failed:
     munmap(m, map_len);
     close(fd);
     return "AVCAM_ROW_WRITE_FAIL";
+}
+
+/* Always-on in-camera playback patches for 2K OG (1920x1280) and 4K OG (3840x2560).
+ * Applied once at boot and never reverted on mode switch, so recorded OpenGate
+ * clips remain playable with native 3:2 aspect even in Stock or other video modes. */
+static void apply_always_on_og_playback(const PilotApi *api) {
+    if (!api || !api->memory_patch)
+        return;
+
+    int mpr_ok = 0, av_ok = 0;
+    u64 base = pm_find_so_base("libmpr.so");
+    if (base) {
+        static const u64 mpr_offs[2] = {0x15e4e4ULL, 0x15e4f4ULL}; /* 4K & 2K CompareResolution eq -> hs */
+        static const u8 cmp_stock[4] = {0xe0, 0x17, 0x9f, 0x1a};
+        static const u8 cmp_patch[4] = {0xe0, 0x37, 0x9f, 0x1a};
+        mpr_ok = 1;
+        for (size_t i = 0; i < 2u; ++i) {
+            const u8 *cur = (const u8 *)(uintptr_t)(base + mpr_offs[i]);
+            if (memcmp(cur, cmp_patch, 4u) == 0) continue;
+            if (memcmp(cur, cmp_stock, 4u) != 0 ||
+                api->memory_patch((uintptr_t)(base + mpr_offs[i]), cmp_stock, cmp_patch, 4u) != PILOT_STATUS_OK)
+                mpr_ok = 0;
+        }
+    }
+
+    int fd = open("/dev/mem", O_RDWR | O_SYNC);
+    if (fd >= 0) {
+        static const struct { u64 off; u8 len; u8 exp[28]; u8 rep[28]; } av_pb[] = {
+            /* 4K pbformat (0x115dac): b.ne -> b.lo */
+            {0x115dacULL, 4u, {0x61,0x00,0x00,0x54}, {0x63,0x00,0x00,0x54}},
+            /* 2K pbformat (0x115de8): b.ne -> b.lo */
+            {0x115de8ULL, 4u, {0xe1,0x00,0x00,0x54}, {0xe3,0x00,0x00,0x54}},
+            /* Unified get_aspect_ratio (0x23e520): return 3:2 (enum 1) for 1280 (2K OG) & 2560 (4K OG) */
+            {0x23e520ULL, 24u,
+             {0x08,0x1c,0x82,0x52, 0xbf,0x02,0x08,0x6b, 0x01,0x06,0x00,0x54,
+              0x68,0x3e,0x00,0x12, 0xe9,0x0f,0x17,0x32, 0xea,0x07,0x1f,0x32},
+             {0xbf,0x02,0x14,0x71, 0x60,0x00,0x00,0x54, 0xbf,0x02,0x28,0x71,
+              0xe1,0x05,0x00,0x54, 0x20,0x00,0x80,0x52, 0x3f,0x00,0x00,0x14}},
+            /* avdec8k (0xc00350 + 0x217578..0x217600): 7690x4320 + pools 0x47c/0x47e */
+            {0xc00350ULL, 4u, {0x00,0x10,0x70,0x08}, {0x0a,0x1e,0xe0,0x10}},
+            {0x217578ULL, 4u, {0xa2,0x8f,0x80,0x52}, {0x82,0x8f,0x80,0x52}},
+            {0x217584ULL, 4u, {0xb4,0x8f,0x80,0x52}, {0x94,0x8f,0x80,0x52}},
+            {0x2175f4ULL, 4u, {0xe2,0x8f,0x80,0x52}, {0xc2,0x8f,0x80,0x52}},
+            {0x217600ULL, 4u, {0xf5,0x8f,0x80,0x52}, {0xd5,0x8f,0x80,0x52}},
+            /* avdec HD (0xc00378): 1920x1088 -> 1920x1280 */
+            {0xc00378ULL, 4u, {0x80,0x07,0x40,0x04}, {0x80,0x07,0x00,0x05}},
+        };
+        av_ok = 1;
+        for (size_t i = 0; i < sizeof(av_pb) / sizeof(av_pb[0]); ++i) {
+            u8 cur[32];
+            u64 phys = AVCAM_BASE_PHYS + av_pb[i].off;
+            if (pread(fd, cur, av_pb[i].len, (off_t)phys) != (ssize_t)av_pb[i].len) {
+                av_ok = 0;
+                continue;
+            }
+            if (memcmp(cur, av_pb[i].rep, av_pb[i].len) == 0) continue;
+            if (memcmp(cur, av_pb[i].exp, av_pb[i].len) != 0 ||
+                pwrite(fd, av_pb[i].rep, av_pb[i].len, (off_t)phys) != (ssize_t)av_pb[i].len)
+                av_ok = 0;
+        }
+        close(fd);
+    }
+
+    char msg[96];
+    snprintf(msg, sizeof(msg), "VMOD_PB_ALWAYS_ON mpr=%d av=%d", mpr_ok, av_ok);
+    pm_emit_log(api, msg);
 }
 
 static u8  g_og2k_dma_saved[sizeof(CP_2K_DMA) / sizeof(CP_2K_DMA[0])][40];
@@ -2115,6 +2119,8 @@ static void *vmode_worker(void *unused) {
     g_cp_ready = 1;
     int init_mode = g_desired_mode;
     pthread_mutex_unlock(&g_state_lock);
+
+    apply_always_on_og_playback(api);
 
     if (init_mode != VMODE_STOCK)
         wait_appfw_settle(api, (init_mode == VMODE_OG4K || init_mode == VMODE_OG57K) ? 1500u : 0u);
