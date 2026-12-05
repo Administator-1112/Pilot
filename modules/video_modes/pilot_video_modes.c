@@ -665,11 +665,23 @@ row_write_failed:
     return "AVCAM_ROW_WRITE_FAIL";
 }
 
+static int write_ap_direct(u64 address, const u8 *bytes, size_t len, int protection) {
+    u8 *dst = (u8 *)(uintptr_t)address;
+    u64 page = address & ~(PM_PAGE_SIZE - 1ULL);
+    size_t span = (size_t)((address - page + len + PM_PAGE_SIZE - 1u) & ~(PM_PAGE_SIZE - 1ULL));
+    if (mprotect((void *)(uintptr_t)page, span, protection | PROT_WRITE) != 0)
+        return 0;
+    memcpy(dst, bytes, len);
+    __builtin___clear_cache((char *)dst, (char *)dst + len);
+    int restored = mprotect((void *)(uintptr_t)page, span, protection) == 0;
+    return restored && memcmp(dst, bytes, len) == 0;
+}
+
 /* Always-on in-camera playback patches for 2K OG (1920x1280) and 4K OG (3840x2560).
  * Applied once at boot and never reverted on mode switch, so recorded OpenGate
  * clips remain playable with native 3:2 aspect even in Stock or other video modes. */
 static void apply_always_on_og_playback(const PilotApi *api) {
-    if (!api || !api->memory_patch)
+    if (!api)
         return;
 
     int mpr_ok = 0, av_ok = 0;
@@ -683,7 +695,7 @@ static void apply_always_on_og_playback(const PilotApi *api) {
             const u8 *cur = (const u8 *)(uintptr_t)(base + mpr_offs[i]);
             if (memcmp(cur, cmp_patch, 4u) == 0) continue;
             if (memcmp(cur, cmp_stock, 4u) != 0 ||
-                api->memory_patch((uintptr_t)(base + mpr_offs[i]), cmp_stock, cmp_patch, 4u) != PILOT_STATUS_OK)
+                !write_ap_direct(base + mpr_offs[i], cmp_patch, 4u, PROT_READ | PROT_EXEC))
                 mpr_ok = 0;
         }
     }
