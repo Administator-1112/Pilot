@@ -27,3 +27,6 @@ python tools/sdb.py <camera_ip> shell "df -h"
 python tools/sdb.py <camera_ip> pull sd:/pilot/log.txt log.txt
 python tools/sdb.py <camera_ip> push local.so sd:/pilot/local.so
 ```
+
+## Known Issues
+- **Crash-reboot after power-off**: When `pilot_sdb.so` is enabled, flipping the power switch to OFF will cause the camera to crash-reboot once ~10–15 seconds later (and then power off again upon detecting the OFF switch). This happens because `pilot_sdb` brings up `wlan0` (`startWlan`) along with standalone `wpa_supplicant` / `dhcpcd` processes outside the stock shutdown lifecycle. Disable `pilot_sdb.so` in `modules.json` when not actively debugging.
