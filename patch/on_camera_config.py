@@ -31,8 +31,12 @@ def add_path_arguments(parser: argparse.ArgumentParser) -> None:
 
 def resolve_paths(args: argparse.Namespace, repo_root: Path) -> CameraPaths:
     build = repo_root / "build"
+    default_map = repo_root / "targets" / "a6700" / "patch.json"
+    patch_map = args.map_path or default_map
+    if args.map_path and args.map_path.name == "patch.a6700.json" and not args.map_path.exists() and default_map.exists():
+        patch_map = default_map
     return CameraPaths(
-        patch_map=args.map_path or repo_root / "patch.a6700.json",
+        patch_map=patch_map,
         writer=args.writer or repo_root / "patch" / "pilot_ap_flash.so",
         pilot=args.pilot or build / "pilot.so",
         state_dir=args.state_dir or build / "device-state",

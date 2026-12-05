@@ -202,7 +202,7 @@ class CpOnCameraTests(unittest.TestCase):
         self.assertNotIn(cp.FLASH_FILES["mode"], sess.files)
 
     def test_07_real_production_artifact_and_plan(self):
-        real_spec = cp.load_config(PATCH_DIR.parent / "patch.a6700.json")
+        real_spec = cp.load_config(PATCH_DIR.parent / "targets" / "a6700" / "patch.json")
         real_plan = cp.build_cp_plan(real_spec)
         self.assertTrue(cp.is_valid_cp_plan(real_plan))
         real_writer = cp.load_writer()

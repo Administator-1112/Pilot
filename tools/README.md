@@ -61,7 +61,7 @@ python tools/pilot.py flash check --map F:/PilotLocal/patch.json --transport-roo
 python tools/pilot.py flash install --map F:/PilotLocal/patch.json --writer F:/PilotLocal/pilot_ap_flash.so --pilot F:/PilotLocal/pilot.so --transport-root F:/PilotLocal/transport --state-dir F:/PilotLocal/device-state --yes
 ```
 
-刷写入口使用 `pilot.patch-map.v1`，`--map` 需提供目标固件描述与产物哈希（`patch.a6700.json` 仅含固件描述，实机需先通过 `prepare-ap` 生成本机 `patch.json`）。
+刷写入口使用 `pilot.patch-map.v1`，`--map` 需提供目标固件描述与产物哈希（`targets/a6700/patch.json` 仅含固件描述，实机需先通过 `prepare-ap` 生成本机 `patch.json`）。
 USB 传输由 `patch/cpload_run.py` 提供（依赖见 `requirements-camera.txt`）；写入前会备份原文件，状态保存在 `--state-dir/device-state.json`。
 
 ## 公开版同步与验证

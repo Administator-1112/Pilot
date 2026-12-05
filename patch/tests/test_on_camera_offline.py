@@ -101,7 +101,7 @@ class OnCameraOfflineTests(unittest.TestCase):
         add_path_arguments(parser)
         args = parser.parse_args([])
         paths = resolve_paths(args, Path("independent-checkout"))
-        self.assertEqual(paths.patch_map, Path("independent-checkout/patch.a6700.json"))
+        self.assertEqual(paths.patch_map, Path("independent-checkout/targets/a6700/patch.json"))
         self.assertEqual(paths.writer,
                          Path("independent-checkout/patch/pilot_ap_flash.so"))
         self.assertEqual(paths.pilot, Path("independent-checkout/build/pilot.so"))

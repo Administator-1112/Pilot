@@ -49,7 +49,7 @@ python -m unittest discover -s tools/tests -p 'test_*.py'
 | 路径 | 内容 |
 |---|---|
 | `patch/` | 框架核心、API 和 AP 相机刷写入口 |
-| `patch/cp/uipc_v4/` | CP UIPC v4 处理器源码 |
+| `targets/a6700/` | A6700 机型补丁映射与 CP UIPC v4 处理器源码 |
 | `patch/tests/` | 刷写入口离线测试与 AP 刷写器故障注入测试 |
 | `sdk/` | 模块开发辅助函数 |
 | `modules/` | 扩展模块源码及构建脚本 |
@@ -65,14 +65,14 @@ python -m unittest discover -s tools/tests -p 'test_*.py'
 > [!WARNING]
 > 请尽量维持原厂 CP 状态。刷写 CP 补丁前，请先确认相机**从未刷过与 Pilot 冲突的其他项目**，或**未验证 CP 补丁区是否冲突的第三方项目**（例如占用同一代码洞或修改过 `cpapp-b.bin` 的其他补丁）。
 
-根目录 `patch.a6700.json` 中的 `cp.patch` 保存 CP 补丁描述。相机刷写统一使用 `patch/on_camera.py`：
+`targets/a6700/patch.json` 中的 `cp.patch` 保存 CP 补丁描述。相机刷写统一使用 `patch/on_camera.py`：
 
 ```sh
 python -m pip install -r requirements-camera.txt
-python tools/pilot.py flash cp-check --map patch.a6700.json
-python tools/pilot.py flash cp-writer-check --map patch.a6700.json
-python tools/pilot.py flash cp-install --map patch.a6700.json --yes
-python tools/pilot.py flash cp-restore --map patch.a6700.json --yes
+python tools/pilot.py flash cp-check --map targets/a6700/patch.json
+python tools/pilot.py flash cp-writer-check --map targets/a6700/patch.json
+python tools/pilot.py flash cp-install --map targets/a6700/patch.json --yes
+python tools/pilot.py flash cp-restore --map targets/a6700/patch.json --yes
 ```
 
 加固刷写器先确认 CP 文件系统和 WBI2 状态，安装时先持久化处理函数，再写入口跳转，恢复时顺序反过来。每一阶段都执行 `fsync` 和回读。主机校验完整镜像哈希，写前持久化备份，写后核对完整目标镜像。确认仅补丁窗口异常后，可以尝试在同一服务会话恢复原厂。

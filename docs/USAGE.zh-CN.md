@@ -20,7 +20,7 @@ python tools/pilot.py --help
 安装 `requirements-camera.txt` 的依赖。将相机连接到电脑后，先读取当前 AP 并生成配套文件：
 
 ```powershell
-python tools/pilot.py flash prepare-ap --map patch.a6700.json --pilot ./pilot.so --output-dir ./ap-plan
+python tools/pilot.py flash prepare-ap --map targets/a6700/patch.json --pilot ./pilot.so --output-dir ./ap-plan
 ```
 
 预检不写入相机。它会输出各补丁位置的当前值与配置差异，并在 `ap-plan/` 保存完整的 `preflight-report.json`、安装前备份、匹配当前相机的 `patch.json`、补丁数据和通用刷写器。检查报告，决定是否覆盖不同的位置后再执行：
@@ -40,7 +40,7 @@ python tools/pilot.py flash install --map ./ap-plan/patch.json --writer ./ap-pla
 | USB 环境 | 安装 `requirements-camera.txt` 中的依赖 |
 | 本机状态目录 | 存放原文件备份和设备操作记录 |
 
-上述材料保留在本机，通过命令参数指定。`patch.a6700.json` 描述机型补丁；预检生成的配置记录当前相机、所选 `pilot.so` 和刷写器的校验值。
+上述材料保留在本机，通过命令参数指定。`targets/a6700/patch.json` 描述机型补丁；预检生成的配置记录当前相机、所选 `pilot.so` 和刷写器的校验值。
 
 ### Windows USB 驱动：请使用 WinUSB，而非 libusb-win32
 
@@ -96,11 +96,11 @@ python tools/pilot.py flash install @pilotArgs --yes
 > - **备份与恢复**：`cp-install` 会在 `--state-dir` 下的 `cp-backups/` 保存完整的原始 `cpapp-b.bin` 备份，请妥善保留。拔出 SD 卡**不会**绕过已刷入的 CP 补丁，如需还原必须通过 USB 执行 `cp-restore`。
 > - **按需使用**：仅在需要使用 UIPC v4 批量写入等依赖 CP 代码补丁的能力时刷写；仅使用基础 Pilot 功能时可跳过本节。
 
-使用仓库内置的 `patch.a6700.json` 与 `patch/pilot_cp_flash.so`。将命令中的状态目录改为本机路径。每条检查命令使用独立的 USB 服务会话，必要时重新上电。
+使用仓库内置的 `targets/a6700/patch.json` 与 `patch/pilot_cp_flash.so`。将命令中的状态目录改为本机路径。每条检查命令使用独立的 USB 服务会话，必要时重新上电。
 
 ```powershell
 $cpArgs = @(
-  "--map", "./patch.a6700.json",
+  "--map", "./targets/a6700/patch.json",
   "--transport-root", "./patch",
   "--state-dir", "F:/PilotLocal/device-state"
 )
