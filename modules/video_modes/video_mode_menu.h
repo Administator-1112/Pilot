@@ -84,11 +84,13 @@ static const VmodMenuItem kMovieMenuItems[] = {
     { 0x4C31F98u, 0x2351560u, VMOD_M_HD, 0 }, /* 120p */
     { 0x4C32038u, 0x235126Cu, VMOD_M_HD, 0 }, /* 100p */
 
-    /* XAVC HS 4K Record Setting, the 4:2:2 rows in each usable bank */
-    { 0x4C553D8u, 0x2351858u, VMOD_M_6K, 0 }, /* 50p 200M */
-    { 0x4C55518u, 0x2351858u, VMOD_M_6K, 0 }, /* 50p 100M */
-    { 0x4C48D88u, 0x2351858u, VMOD_M_6K, 0 }, /* 24p 100M */
-    { 0x4C48EC8u, 0x2351858u, VMOD_M_6K, 0 }, /* 24p 50M */
+    /* XAVC HS 4K Record Setting, the 4:2:2 rows and low-bitrate 50p rows in 6K */
+    { 0x4C553D8u, 0x2351858u, VMOD_M_6K, 0 }, /* 50p 200M (4:2:2) */
+    { 0x4C55518u, 0x2351858u, VMOD_M_6K, 0 }, /* 50p 100M (4:2:2) */
+    { 0x4C555B8u, 0x2351858u, VMOD_M_6K, 0 }, /* 50p 75M  (4:2:0) */
+    { 0x4C55658u, 0x2351858u, VMOD_M_6K, 0 }, /* 50p 45M  (4:2:0) */
+    { 0x4C48D88u, 0x2351858u, VMOD_M_6K, 0 }, /* 24p 100M (4:2:2) */
+    { 0x4C48EC8u, 0x2351858u, VMOD_M_6K, 0 }, /* 24p 50M  (4:2:2) */
 };
 
 static uint32_t movie_target_format(int mode, int pal, uint32_t format) {
@@ -123,7 +125,7 @@ static uint32_t movie_target_rate(int mode, int pal, uint32_t format, uint32_t r
 
 static uint32_t movie_target_6k_quality(uint32_t rate, uint32_t quality) {
     if (rate == VMOD_RATE_50P)
-        return quality == 12u || quality == 21u ? quality : 26u; /* 150M / 75M / 45M */
+        return 12u; /* 150M only; 75M (21) and 45M (26) starve 6K@50p */
     return quality == 17u || quality == 24u ? quality : 27u; /* 100M / 50M / 30M */
 }
 
