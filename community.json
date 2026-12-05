@@ -1,0 +1,47 @@
+{
+  "schema": "pilot.community.v1",
+  "description": "Community-maintained Pilot camera ports and third-party modules. Open an issue or PR to add or update an entry.",
+  "ports": [
+    {
+      "id": "pilot-a7c2",
+      "name": "Pilot for A7C II",
+      "author": "UzLung1435",
+      "repo": "https://github.com/UzLung1435/Pilot-a7c2",
+      "model_id": "a7c2",
+      "camera": "Sony ILCE-7CM2 (A7C II)",
+      "firmware": ["2.01"],
+      "abi": 2,
+      "cp_uipc": "v4",
+      "status": "beta",
+      "description": "Community Pilot port for Sony ILCE-7CM2 (Ver.2.01), including AP runtime, CP UIPC v4 patch, and A7C II module backends."
+    }
+  ],
+  "modules": [
+    {
+      "id": "a6700-precapture",
+      "name": "Pre-Capture for α6700",
+      "author": "zhuorantiancheng",
+      "repo": "https://github.com/zhuorantiancheng/a6700-precapture",
+      "releases": "https://github.com/zhuorantiancheng/a6700-precapture/releases",
+      "models": ["a6700"],
+      "firmware": ["2.00"],
+      "abi": 2,
+      "requires": ["cp:uipc_v4"],
+      "status": "prerelease",
+      "description": "Pre-capture module for Sony ILCE-6700 (Ver.2.00). Buffers frames on half-press or AF-ON and saves them on full shutter press.",
+      "notes": "Ships a custom pilot_menu_ui.so; check compatibility before mixing with other modules that depend on official pilot_menu_ui.so."
+    },
+    {
+      "id": "a7c2-open-gate",
+      "name": "A7C II Open Gate",
+      "author": "UzLung1435",
+      "repo": "https://github.com/UzLung1435/Pilot-a7c2/tree/main/modules/a7c2_open_gate",
+      "models": ["a7c2"],
+      "firmware": ["2.01"],
+      "abi": 2,
+      "requires": ["cp:uipc_v4"],
+      "status": "experimental",
+      "description": "Open Gate video mode module for Sony ILCE-7CM2 (Ver.2.01) running Pilot-a7c2."
+    }
+  ]
+}
