@@ -127,6 +127,8 @@ python tools/pilot.py flash cp-restore @cpArgs --yes
 
 ## 4. 安装扩展模块
 
+> 请使用 **exFAT 格式的 SD 卡**加载 Pilot 模块。有用户反馈 FAT32 卡可以启动 Pilot，但模块无法加载。
+
 将模块文件放入 SD 卡 `/pilot/`，并将文件名加入现有 `/pilot/modules.json` 的 `modules` 数组，保留其他条目及加载顺序。
 模块的兼容性、下载和具体使用方式以各自的发布说明为准。
 

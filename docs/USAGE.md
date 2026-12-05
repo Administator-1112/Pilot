@@ -134,6 +134,8 @@ For `mixed_danger_w0_only` or `corrupt_windows`, keep the camera powered and con
 
 ## 4. Install Extension Modules
 
+> Use an **exFAT-formatted SD card** for Pilot modules. FAT32 cards have been reported to start Pilot but fail to load modules.
+
 Place the module files into `/pilot/` on the SD card, and add the file names to the `modules` array of the existing `/pilot/modules.json`, preserving the other entries and the load order.
 
 For module compatibility, downloads, and usage, refer to each module's own release notes.
