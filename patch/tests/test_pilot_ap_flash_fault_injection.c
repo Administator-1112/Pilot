@@ -365,6 +365,24 @@ int main(void)
     assert(strstr(res, "RESULT=OK") != NULL && strstr(res, "wbi=restored") != NULL);
     printf("PASS Test 6c: restore-wbi refuses non-zero device header and succeeds when zero\n");
 
+    /* Host backup is explicit and uses the same zero-header guard. */
+    write_file_bytes(PILOT_WBI_HOST_PATH, pilot_era_wbi, sizeof(pilot_era_wbi));
+    write_file_bytes(PILOT_FLASH_MODE_PATH, "restore-wbi-host\n", 17);
+    reset_hooks();
+    pilot_flash_run_once();
+    rlen = read_file_bytes(PILOT_FLASH_RESULT_PATH, res, sizeof(res) - 1);
+    res[rlen] = '\0';
+    assert(strstr(res, "reason=wbi_dev_not_zero") != NULL);
+    write_file_bytes(PILOT_WBI_DEV_PATH, all_zero, sizeof(all_zero));
+    reset_hooks();
+    pilot_flash_run_once();
+    rlen = read_file_bytes(PILOT_FLASH_RESULT_PATH, res, sizeof(res) - 1);
+    res[rlen] = '\0';
+    assert(strstr(res, "RESULT=OK") != NULL);
+    assert(read_file_bytes(PILOT_WBI_DEV_PATH, cur, sizeof(cur)) >= 512);
+    assert(memcmp(cur, pilot_era_wbi, 512) == 0);
+    printf("PASS Test 6d: host WBI restore applies the zero-header guard and writes the staged backup\n");
+
     /* TEST 7a: Purge MUST refuse while /dev/nflasha5 WBI2 header is non-zero (Suggestion 3) */
     write_file_bytes(PILOT_FLASH_MODE_PATH, "purge\n", 6);
     reset_hooks();

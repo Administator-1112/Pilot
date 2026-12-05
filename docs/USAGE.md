@@ -178,6 +178,19 @@ python tools/pilot.py flash full-uninstall @pilotArgs --yes
 
 `purge` executes only when `appFw.so` is at the stock baseline and the `WBI2` header is all zeros. Keep `/pilot/` on the SD card and the `backups/` and `wbi_hdr.bak` in the host-side `--state-dir` as needed (restoring the stock hibernation snapshot via `restore-wbi` requires `wbi_hdr.bak`).
 
+To explicitly restore a saved local header after purge:
+
+```powershell
+python tools/pilot.py flash restore-wbi @pilotArgs --wbi-backup path/to/wbi_hdr.bak --yes
+```
+
+This stages and verifies the selected 512-byte header through Jiritsu, then the
+writer checks that the camera header is zero, writes and verifies it. Without
+`--wbi-backup`, `restore-wbi` uses the existing camera-side backup. Select a
+backup belonging to the current snapshot: the header and its hash alone do
+not establish that the snapshot payload still matches it. Restore can revive
+the software and file-cache state contained in that snapshot.
+
 `flash clean` removes Pilot's staging files under `/tmp/jiritsu/`; `flash clean-foreign --yes` also removes staging files from other projects.
 
 For more image patches, AP/CP RAM module builds, and tool arguments, see the [General Tool Reference](../tools/README.md).

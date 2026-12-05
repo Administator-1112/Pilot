@@ -48,6 +48,7 @@ def parser():
     flash.add_argument("--state-dir", type=Path)
     flash.add_argument("--writer", type=Path)
     flash.add_argument("--pilot", type=Path)
+    flash.add_argument("--wbi-backup", type=Path)
     flash.add_argument("--output-dir", type=Path)
     flash.add_argument("--yes", action="store_true")
     flash.add_argument("--force", action="store_true")
@@ -89,9 +90,9 @@ def main(argv=None):
             for option, value in (("--map", args.map_path), ("--transport-root", args.transport_root), ("--state-dir", args.state_dir)):
                 if value is not None:
                     command.extend([option, str(value)])
-            for name in ("writer", "pilot"):
+            for name in ("writer", "pilot", "wbi_backup"):
                 if getattr(args, name) is not None:
-                    command.extend(["--" + name, str(getattr(args, name))])
+                    command.extend(["--" + name.replace("_", "-"), str(getattr(args, name))])
             for option, value in (("--output-dir", args.output_dir),):
                 if value is not None:
                     command.extend([option, str(value)])

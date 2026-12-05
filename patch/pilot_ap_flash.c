@@ -56,6 +56,8 @@ const unsigned int pilot_ap_generic_v1 = 0x50414731u;
 
 __attribute__((visibility("default"), used))
 const unsigned int pilot_ap_hardened_v2 = 0x50414832u;
+__attribute__((visibility("default"), used))
+const unsigned int pilot_ap_wbi_host_v1 = 0x57424831u;
 
 static unsigned char pilot_plan[PILOT_PLAN_MAX];
 static struct pilot_patch_window pilot_patch_windows[PILOT_AP_WINDOW_COUNT];
@@ -126,6 +128,13 @@ static u64 pilot_ap_file_size;
 #endif
 
 #define PILOT_WBI_HDR_SIZE 512UL
+#ifndef PILOT_WBI_HOST_PATH
+#ifdef PILOT_FLASH_TEST
+#define PILOT_WBI_HOST_PATH "/tmp/pilotflash-test/pilotflash.wbi.host"
+#else
+#define PILOT_WBI_HOST_PATH "/tmp/jiritsu/pilotflash.wbi.host"
+#endif
+#endif
 
 #ifndef PILOT_FLASH_HOST_TEST
 #define AT_FDCWD (-100)
@@ -1247,13 +1256,13 @@ static void run_clear_wbi(void)
                     : "RESULT=OK\nmode=clear-wbi\nwbi=already_clear\nremount_ro=0");
 }
 
-static void run_restore_wbi(void)
+static void run_restore_wbi(const char *backup_path)
 {
     unsigned char hdr[PILOT_WBI_HDR_SIZE];
     unsigned char current[PILOT_WBI_HDR_SIZE];
     unsigned char verify[PILOT_WBI_HDR_SIZE];
 
-    long bfd = open_file(PILOT_WBI_BACKUP_PATH, O_RDONLY, 0);
+    long bfd = open_file(backup_path, O_RDONLY, 0);
     if (bfd < 0) {
         emit_mount_failure("wbi_backup_open", bfd);
         return;
@@ -1725,7 +1734,9 @@ void _init(void)
     } else if (text_is(mode, "clear-wbi")) {
         run_clear_wbi();
     } else if (text_is(mode, "restore-wbi")) {
-        run_restore_wbi();
+        run_restore_wbi(PILOT_WBI_BACKUP_PATH);
+    } else if (text_is(mode, "restore-wbi-host")) {
+        run_restore_wbi(PILOT_WBI_HOST_PATH);
     } else if (text_is(mode, "purge")) {
         run_purge();
     } else {

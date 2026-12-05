@@ -57,6 +57,7 @@ FLASH_FILES = {
     "pilot": "/tmp/jiritsu/pilotflash-pilot.so",
     "wbi_tmp": WBI_TMP_BACKUP_PATH,
     "wbi_tmp_staging": "/tmp/jiritsu/.pilotflash.wbi.bak.tmp",
+    "wbi_host": "/tmp/jiritsu/pilotflash.wbi.host",
 }
 FLASH_HEADER = b"A6700PILOTFLASH\n"
 FLASH_RESULT_MAX_BYTES = 512
@@ -382,6 +383,7 @@ def classify_owned_files(
         b"pilot\n",
         b"clear-wbi\n",
         b"restore-wbi\n",
+        b"restore-wbi-host\n",
         b"purge\n",
     )
     for key, data in files.items():
@@ -405,7 +407,7 @@ def classify_owned_files(
             and data.startswith(FLASH_HEADER)
         ):
             continue
-        if key in ("wbi_tmp", "wbi_tmp_staging") and len(data) == 512 and data[:4] == b"WBI2":
+        if key in ("wbi_tmp", "wbi_tmp_staging", "wbi_host") and len(data) == 512 and data[:4] == b"WBI2":
             continue
         problems.append(
             f"{FLASH_FILES[key]} contains an unrecognized file "
@@ -472,6 +474,7 @@ def run_flash_module(
     mode: str,
     patch_map: dict | None = None,
     pilot: bytes | None = None,
+    wbi_host: bytes | None = None,
 ) -> bytes:
     ensure_no_flash_files(session)
     staged_path = FLASH_FILES["staged"]
@@ -489,6 +492,10 @@ def run_flash_module(
         if not pilot:
             raise ValueError("pilot.so required")
         inputs["pilot"] = pilot
+    if mode == "restore-wbi-host":
+        if wbi_host is None or len(wbi_host) != 512 or wbi_host[:4] != b"WBI2":
+            raise ValueError("host WBI backup must be 512 bytes and begin with WBI2")
+        inputs["wbi_host"] = wbi_host
     for key, data in inputs.items():
         session.select(FLASH_FILES[key])
         session.jiritsu(16, b"\0\xff\0" + data)
@@ -1099,7 +1106,8 @@ def run_purge(
 
 
 def run_wbi_action(
-    session, patch_map: dict, writer: bytes, mode: str, force: bool = False
+    session, patch_map: dict, writer: bytes, mode: str, force: bool = False,
+    host_backup: bytes | None = None,
 ) -> int:
     attempt = begin_device_attempt(mode)
     preload = session.read_path("/tmp/jiritsu/../../etc/ld.so.preload", missing=True)
@@ -1127,7 +1135,12 @@ def run_wbi_action(
             )
 
     ensure_no_flash_files(session)
-    result = run_flash_module(session, writer, mode)
+    writer_mode = "restore-wbi-host" if mode == "restore-wbi" and host_backup is not None else mode
+    if host_backup is not None:
+        if b"pilot_ap_wbi_host_v1\0" not in writer:
+            raise RuntimeError("host WBI restore requires a writer supporting pilot_ap_wbi_host_v1")
+        print(f"WBI host backup: {len(host_backup)} bytes sha256={sha256(host_backup)}")
+    result = run_flash_module(session, writer, writer_mode, wbi_host=host_backup)
     print_result(result)
     fields = parse_writer_result(result)
     if fields.get("RESULT") != "OK":
@@ -1247,6 +1260,7 @@ def main() -> int:
     group.add_argument("--update-pilot", action="store_true", help="atomically update /usr/lib/pilot.so (hardened writer only)")
     group.add_argument("--clear-wbi", action="store_true", help="back up and clear /dev/nflasha5 WBI2 header (512B)")
     group.add_argument("--restore-wbi", action="store_true", help="restore /dev/nflasha5 WBI2 header when device header is all-zero")
+    parser.add_argument("--wbi-backup", type=Path, help="explicit local 512-byte WBI2 header for --restore-wbi")
     group.add_argument("--clean", action="store_true", help="remove recognized Pilot flash staging files")
     group.add_argument("--clean-foreign", action="store_true", help="remove ALL staging files under /tmp/jiritsu/ including foreign probes (requires --yes)")
     group.add_argument("--prepare-ap", action="store_true", help="read AP and prepare a camera-specific patch and writer")
@@ -1282,6 +1296,8 @@ def main() -> int:
         parser.error("write operations require --yes")
     if args.full_uninstall and args.force:
         parser.error("--full-uninstall cannot be combined with --force; run --restore --force first, verify, then --purge")
+    if args.wbi_backup is not None and not args.restore_wbi:
+        parser.error("--wbi-backup requires --restore-wbi")
 
     explicit_pilot = args.pilot is not None
     paths = resolve_paths(args, REPO_ROOT)
@@ -1391,7 +1407,8 @@ def main() -> int:
             return run_wbi_action(session, patch_map, writer, "clear-wbi", force=args.force)
         if args.restore_wbi:
             assert writer is not None
-            return run_wbi_action(session, patch_map, writer, "restore-wbi", force=args.force)
+            host_backup = args.wbi_backup.read_bytes() if args.wbi_backup is not None else None
+            return run_wbi_action(session, patch_map, writer, "restore-wbi", force=args.force, host_backup=host_backup)
         if args.purge:
             assert writer is not None
             return run_purge(session, patch_map, writer)

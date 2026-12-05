@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 PATCH_DIR = Path(__file__).resolve().parents[1]
@@ -97,6 +98,33 @@ class FakeSession:
 
 
 class HardenedHostTests(unittest.TestCase):
+    def test_restore_wbi_host_stages_verified_backup_and_cleans_up(self):
+        base, _, patch_map, _, writer = make_synthetic_image()
+        writer += b"pilot_ap_wbi_host_v1\0"
+        backup = b"WBI2" + b"\x51" * 508
+
+        def trigger(sess):
+            self.assertEqual(sess.files[oc.FLASH_FILES["mode"]], b"restore-wbi-host\n")
+            self.assertEqual(sess.files[oc.FLASH_FILES["wbi_host"]], backup)
+            sess.files[oc.FLASH_FILES["result"]] = (
+                oc.FLASH_HEADER + b"RESULT=OK\nmode=restore-wbi\nwbi=restored\n"
+            )
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(oc, "STATE_DIR", Path(tmp)):
+            sess = FakeSession({oc.AP_PATH: base}, on_trigger=trigger)
+            self.assertEqual(oc.run_wbi_action(sess, patch_map, writer, "restore-wbi", host_backup=backup), 0)
+            self.assertNotIn(oc.FLASH_FILES["wbi_host"], sess.files)
+
+    def test_restore_wbi_host_rejects_invalid_and_old_writer(self):
+        base, _, patch_map, _, writer = make_synthetic_image()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(oc, "STATE_DIR", Path(tmp)):
+            sess = FakeSession({oc.AP_PATH: base})
+            with self.assertRaisesRegex(RuntimeError, "requires a writer"):
+                oc.run_wbi_action(sess, patch_map, writer, "restore-wbi", host_backup=b"WBI2" + bytes(508))
+            with self.assertRaisesRegex(ValueError, "must be 512 bytes"):
+                oc.run_wbi_action(sess, patch_map, writer + b"pilot_ap_wbi_host_v1\0", "restore-wbi", host_backup=b"bad")
+            self.assertNotIn(oc.FLASH_FILES["wbi_host"], sess.files)
+
     def test_attempt_isolation_never_leaks_prior_success(self):
         with tempfile.TemporaryDirectory() as tmp:
             oc.STATE_DIR = Path(tmp)

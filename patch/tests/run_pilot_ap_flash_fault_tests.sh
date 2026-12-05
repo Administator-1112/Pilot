@@ -42,6 +42,7 @@ fi
     -DPILOT_WBI_BACKUP_PATH="\"$base/fixture/pilot_wbi_hdr.bak\"" \
     -DPILOT_WBI_BACKUP_TMP_PATH="\"$base/fixture/.pilot_wbi_hdr.bak.tmp\"" \
     -DPILOT_WBI_TMP_BACKUP_PATH="\"$base/fixture/pilotflash.wbi.bak\"" \
+    -DPILOT_WBI_HOST_PATH="\"$base/fixture/pilotflash.wbi.host\"" \
     -DPILOT_WBI_TMP_BACKUP_TMP_PATH="\"$base/fixture/.pilotflash.wbi.bak.tmp\"" \
     -DPILOT_FLASH_TEST_APPFW_PATH="\"$base/fixture/appFw.so\"" \
     -DPILOT_FLASH_MODE_PATH="\"$base/fixture/pilotflash.mode\"" \

@@ -165,6 +165,14 @@ python tools/pilot.py flash full-uninstall @pilotArgs --yes
 ```
 
 `purge` 仅在 `appFw.so` 处于原厂基线且 `WBI2` 头为全零时执行。SD 卡 `/pilot/` 与电脑端 `--state-dir` 中的 `backups/`、`wbi_hdr.bak` 请按需自行保留（如需恢复原厂休眠快照 `restore-wbi`，必须依赖 `wbi_hdr.bak`）。
+
+彻底卸载后，可明确指定电脑上的 WBI 头备份进行恢复：
+
+```powershell
+python tools/pilot.py flash restore-wbi @pilotArgs --wbi-backup 路径\wbi_hdr.bak --yes
+```
+
+工具通过 Jiritsu 上传并读回校验备份，再检查相机当前 WBI 头为全零，写入并读回校验。不指定 `--wbi-backup` 时使用相机内的备份。请选择与当前快照主体对应的备份：单凭头部及其哈希无法判断快照主体是否匹配，恢复后会重新启用该快照保存的运行状态和文件缓存。
 `flash clean` 清理 `/tmp/jiritsu/` 下 Pilot 暂存文件；`flash clean-foreign --yes` 会一并清理其他项目的暂存文件。
 
 更多镜像补丁、AP/CP RAM 模块构建与工具参数见 [通用工具说明](../tools/README.md)。
