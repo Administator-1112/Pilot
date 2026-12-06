@@ -16,6 +16,7 @@ static int g_started;
 static void *worker(void *arg)
 {
     (void)arg;
+    canvas_mon_widget_init();
     canvas_scope_widget_init();
     canvas_focal_widget_init();
     canvas_status_widget_init();
@@ -39,6 +40,8 @@ static void *worker(void *arg)
             canvas_scope_widget_tick_opd();
         if ((tick % 30u) == 0u)
             canvas_status_widget_tick();
+        if ((tick % 30u) == 0u)
+            canvas_mon_widget_tick();
         canvas_config_flush_if_dirty();
         ++tick;
         struct timespec ts = { 0, 33000000l };

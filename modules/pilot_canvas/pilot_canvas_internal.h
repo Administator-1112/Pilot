@@ -277,6 +277,28 @@ void canvas_status_widget_set_locked(int locked);
 int  canvas_status_widget_is_locked(void);
 void canvas_status_widget_tick(void);
 
+/* ---- Draggable system monitor panel (canvas_mon_widget.c) --------------- */
+/* Bitmask of which lines the panel shows. */
+#define MON_SHOW_TEMP (1u << 0)  /* CMOS / body / battery temperature      */
+#define MON_SHOW_BATT (1u << 1)  /* battery percentage                     */
+#define MON_SHOW_CPU  (1u << 2)  /* AP CPU load                            */
+#define MON_SHOW_MEM  (1u << 3)  /* AP RAM used / total                    */
+#define MON_SHOW_CARD (1u << 4)  /* cached / dirty / slab                  */
+#define MON_SHOW_ALL  ((1u << 5) - 1u)
+
+#define MON_MENU_SIZE_COUNT 3
+
+void canvas_mon_widget_init(void);
+void canvas_mon_widget_tick(void);
+void canvas_mon_widget_set_enabled(int enabled, int invalidate);
+int  canvas_mon_widget_is_enabled(void);
+void canvas_mon_widget_set_size(int size_idx, int invalidate);
+int  canvas_mon_widget_get_size(void);
+void canvas_mon_widget_set_show(int mask, int invalidate);
+int  canvas_mon_widget_get_show(void);
+void canvas_mon_widget_set_locked(int locked);
+int  canvas_mon_widget_is_locked(void);
+
 void canvas_focus_distance_widget_init(void);
 void canvas_focus_distance_widget_set_enabled(int enabled, int invalidate);
 int  canvas_focus_distance_widget_is_enabled(void);
