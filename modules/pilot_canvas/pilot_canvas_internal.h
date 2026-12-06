@@ -287,6 +287,13 @@ void canvas_status_widget_tick(void);
 #define MON_SHOW_ALL  ((1u << 5) - 1u)
 
 #define MON_MENU_SIZE_COUNT 3
+#define MON_MENU_STYLE_COUNT 2
+#define MON_SEG_MAX 8
+
+/* Rendering style.  COMPACT reproduces the legacy "status" bar (one horizontal
+ * row of short segments); EXPANDED is the multi-row monitor panel. */
+#define MON_STYLE_COMPACT  0
+#define MON_STYLE_EXPANDED 1
 
 void canvas_mon_widget_init(void);
 void canvas_mon_widget_tick(void);
@@ -298,6 +305,10 @@ void canvas_mon_widget_set_show(int mask, int invalidate);
 int  canvas_mon_widget_get_show(void);
 void canvas_mon_widget_set_locked(int locked);
 int  canvas_mon_widget_is_locked(void);
+void canvas_mon_widget_set_style(int style, int invalidate);
+int  canvas_mon_widget_get_style(void);
+int  canvas_mon_widget_last_cmos_c10(void);
+int  canvas_mon_widget_last_body_c10(void);
 
 void canvas_focus_distance_widget_init(void);
 void canvas_focus_distance_widget_set_enabled(int enabled, int invalidate);

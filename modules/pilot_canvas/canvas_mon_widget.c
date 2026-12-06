@@ -25,6 +25,12 @@ typedef struct {
     int  valid;
     char line[MON_MAX_LINES][MON_LINE_MAX];
     int  nlines;
+    int  rows;                       /* rows actually drawn (1 or nlines)    */
+    int  nsegs;                      /* compact style: number of segments    */
+    int  seg_start[MON_SEG_MAX];     /* compact style: byte offset of each   */
+    u32  seg_color[MON_SEG_MAX];     /* compact style: colour per segment    */
+    int  cmos_c10;                   /* for the temperature colour           */
+    int  body_c10;
 } MonLines;
 
 static pthread_mutex_t g_mon_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -32,9 +38,11 @@ static PilotPanel     *g_mon_panel;
 static int             g_mon_enabled;
 static int             g_mon_show = (int)MON_SHOW_ALL;
 static int             g_mon_size;
+static int             g_mon_style = MON_STYLE_COMPACT;
 static int             g_mon_locked;
 static MonLines        g_mon_lines;
 static int16_t         g_mon_cmos_hint = -999;
+static int16_t         g_mon_body_hint = -999;
 
 /* ---- small numeric helpers ---------------------------------------------- */
 
@@ -370,57 +378,130 @@ static const char *fmt_c10(char *buf, size_t cap, int16_t c10)
     return buf;
 }
 
+static u32 temp_color(int16_t c10);
+
 static void build_lines(const PilotTelemetry *t)
 {
     MonLines out;
     memset(&out, 0, sizeof(out));
 
-    if (g_mon_show & MON_SHOW_TEMP) {
-        char a[16], b[16], c[16];
-        fmt_c10(a, sizeof(a), t->cmos_c10);
-        fmt_c10(b, sizeof(b), t->body_c10);
-        fmt_c10(c, sizeof(c), t->batt_c10);
-        snprintf(out.line[out.nlines++], MON_LINE_MAX,
-                 "CMOS %.7sC BODY %.7sC BAT %.7sC", a, b, c);
-    }
-    if ((g_mon_show & MON_SHOW_BATT) && t->batt_pct >= 0)
-        snprintf(out.line[out.nlines++], MON_LINE_MAX, "BATTERY %d%%",
-                 (int)t->batt_pct);
-    if (g_mon_show & MON_SHOW_CPU) {
-        if (g_cpu_pct >= 0)
-            snprintf(out.line[out.nlines++], MON_LINE_MAX, "CPU %d%%",
-                     g_cpu_pct);
-        else
-            snprintf(out.line[out.nlines++], MON_LINE_MAX, "CPU --");
-    }
-    MemInfo mi;
-    int have_mi = read_meminfo(&mi);
-
-    if (g_mon_show & MON_SHOW_MEM) {
-        if (have_mi)
-            snprintf(out.line[out.nlines++], MON_LINE_MAX, "RAM %u/%uM",
-                     (unsigned)(mi.used_kb / 1024u),
-                     (unsigned)(mi.total_kb / 1024u));
-        else
-            snprintf(out.line[out.nlines++], MON_LINE_MAX, "RAM --");
-    }
-    if (g_mon_show & MON_SHOW_CARD) {
-        /* Kernel object memory.  The SD card is mounted behind the firmware's
-         * own FUSE layer, so no block-device counters exist for it and photo
-         * data barely touches the page cache.  Slab is the counter that does
-         * move with sustained activity (buffer allocations inside the AP
-         * kernel), so it is the closest usable stand-in.  Cached/Dirty are
-         * kept alongside as context. */
-        if (have_mi) {
-            char c[16], d[16], b[16];
-            fmt_kib(c, sizeof(c), mi.slab_kb);
-            fmt_kib(d, sizeof(d), mi.cached_kb);
-            fmt_kib(b, sizeof(b), mi.dirty_kb);
+    if (g_mon_style == MON_STYLE_EXPANDED) {
+        /* Expanded: one readout per row, same information the "mon" panel
+         * used before the merge with the legacy status bar. */
+        if (g_mon_show & MON_SHOW_TEMP) {
+            char a[16], b[16], c[16];
+            fmt_c10(a, sizeof(a), t->cmos_c10);
+            fmt_c10(b, sizeof(b), t->body_c10);
+            fmt_c10(c, sizeof(c), t->batt_c10);
             snprintf(out.line[out.nlines++], MON_LINE_MAX,
-                     "SLAB %.5s C:%.5s D:%.5s", c, d, b);
-        } else {
-            snprintf(out.line[out.nlines++], MON_LINE_MAX, "SLAB --");
+                     "CMOS %.7sC BODY %.7sC BAT %.7sC", a, b, c);
         }
+        if ((g_mon_show & MON_SHOW_BATT) && t->batt_pct >= 0)
+            snprintf(out.line[out.nlines++], MON_LINE_MAX, "BATTERY %d%%",
+                     (int)t->batt_pct);
+        if (g_mon_show & MON_SHOW_CPU) {
+            if (g_cpu_pct >= 0)
+                snprintf(out.line[out.nlines++], MON_LINE_MAX, "CPU %d%%",
+                         g_cpu_pct);
+            else
+                snprintf(out.line[out.nlines++], MON_LINE_MAX, "CPU --");
+        }
+        MemInfo mi;
+        int have_mi = read_meminfo(&mi);
+
+        if (g_mon_show & MON_SHOW_MEM) {
+            if (have_mi)
+                snprintf(out.line[out.nlines++], MON_LINE_MAX, "RAM %u/%uM",
+                         (unsigned)(mi.used_kb / 1024u),
+                         (unsigned)(mi.total_kb / 1024u));
+            else
+                snprintf(out.line[out.nlines++], MON_LINE_MAX, "RAM --");
+        }
+        if (g_mon_show & MON_SHOW_CARD) {
+            /* Kernel object memory.  The SD card is mounted behind the
+             * firmware's own FUSE layer, so no block-device counters exist for
+             * it and photo data barely touches the page cache.  Slab is the
+             * counter that does move with sustained activity (buffer
+             * allocations inside the AP kernel), so it is the closest usable
+             * stand-in.  Cached/Dirty are kept alongside as context. */
+            if (have_mi) {
+                char c[16], d[16], b[16];
+                fmt_kib(c, sizeof(c), mi.slab_kb);
+                fmt_kib(d, sizeof(d), mi.cached_kb);
+                fmt_kib(b, sizeof(b), mi.dirty_kb);
+                snprintf(out.line[out.nlines++], MON_LINE_MAX,
+                         "SLAB %.5s C:%.5s D:%.5s", c, d, b);
+            } else {
+                snprintf(out.line[out.nlines++], MON_LINE_MAX, "SLAB --");
+            }
+        }
+        out.rows = out.nlines;
+    } else {
+        /* Compact: the legacy status-bar shape, a single horizontal row of
+         * short segments.  Segments are built into line[0] separated by a
+         * space; mon_on_render draws each one with its own colour. */
+        char seg[8][24];
+        int nseg = 0;
+        if (g_mon_show & MON_SHOW_TEMP) {
+            char a[16], b[16];
+            fmt_c10(a, sizeof(a), t->cmos_c10);
+            fmt_c10(b, sizeof(b), t->body_c10);
+            if (a[0])
+                snprintf(seg[nseg++], sizeof(seg[0]), "C:%sC", a);
+            if (b[0])
+                snprintf(seg[nseg++], sizeof(seg[0]), "B:%sC", b);
+        }
+        if ((g_mon_show & MON_SHOW_BATT) && t->batt_pct >= 0)
+            snprintf(seg[nseg++], sizeof(seg[0]), "%d%%", (int)t->batt_pct);
+        if (g_mon_show & MON_SHOW_CPU) {
+            if (g_cpu_pct >= 0)
+                snprintf(seg[nseg++], sizeof(seg[0]), "CPU%d%%", g_cpu_pct);
+        }
+        if (g_mon_show & MON_SHOW_MEM) {
+            MemInfo mi;
+            if (read_meminfo(&mi)) {
+                char b[16];
+                fmt_kib(b, sizeof(b), mi.used_kb);
+                snprintf(seg[nseg++], sizeof(seg[0]), "R%s", b);
+            }
+        }
+        if (g_mon_show & MON_SHOW_CARD) {
+            MemInfo mi;
+            if (read_meminfo(&mi)) {
+                char b[16];
+                fmt_kib(b, sizeof(b), mi.slab_kb);
+                snprintf(seg[nseg++], sizeof(seg[0]), "S%s", b);
+            }
+        }
+
+        out.nlines = 1;
+        out.rows = 1;
+        out.nsegs = 0;
+        int temp_segs = 0;
+        for (int i = 0; i < nseg; ++i) {
+            int used = (int)strlen(out.line[0]);
+            int need = (int)strlen(seg[i]) + (out.nsegs ? 1 : 0);
+            if (used + need >= MON_LINE_MAX)
+                break;
+            if (out.nsegs) {
+                strncat(out.line[0], " ", MON_LINE_MAX - strlen(out.line[0]) - 1);
+                ++used;
+            }
+            out.seg_start[out.nsegs] = used;
+            strncat(out.line[0], seg[i], MON_LINE_MAX - strlen(out.line[0]) - 1);
+            /* Colour the first two segments like the legacy bar: CMOS and body
+             * temperature each get their own threshold colour. */
+            u32 col = 0xFFE8F4FFu;
+            if (i < 2 && (g_mon_show & MON_SHOW_TEMP)) {
+                col = (temp_segs == 0) ? temp_color(t->cmos_c10)
+                                       : temp_color(t->body_c10);
+                ++temp_segs;
+            }
+            out.seg_color[out.nsegs] = col;
+            ++out.nsegs;
+        }
+        out.cmos_c10 = t->cmos_c10;
+        out.body_c10 = t->body_c10;
     }
 
     if (out.nlines > MON_MAX_LINES)
@@ -429,6 +510,7 @@ static void build_lines(const PilotTelemetry *t)
 
     pthread_mutex_lock(&g_mon_lock);
     g_mon_cmos_hint = t->cmos_c10;
+    g_mon_body_hint = t->body_c10;
     if (memcmp(&g_mon_lines, &out, sizeof(out)) != 0) {
         g_mon_lines = out;
         if (g_mon_panel)
@@ -453,6 +535,8 @@ static void mon_on_render(PilotPanel *panel, PilotCanvas *c)
     pthread_mutex_lock(&g_mon_lock);
     int enabled = g_mon_enabled;
     int sz      = g_mon_size;
+    int style   = g_mon_style;
+    int show    = g_mon_show;
     int16_t hint = g_mon_cmos_hint;
     MonLines lines = g_mon_lines;
     pthread_mutex_unlock(&g_mon_lock);
@@ -477,7 +561,15 @@ static void mon_on_render(PilotPanel *panel, PilotCanvas *c)
     }
 
     int total_w = text_w + pad_x * 2;
-    int total_h = lines.nlines * lh + pad_y * 2 - lh + 7 * scale;
+    int total_h;
+    if (style == MON_STYLE_COMPACT) {
+        /* Single row, vertically centred like the legacy status bar. */
+        total_h = 7 * scale + pad_y * 2;
+        if (total_h > 36)
+            total_h = 36;
+    } else {
+        total_h = lines.nlines * lh + pad_y * 2 - lh + 7 * scale;
+    }
     if (total_w > MON_PANEL_MAX_W)
         total_w = MON_PANEL_MAX_W;
     if (total_h > MON_PANEL_MAX_H)
@@ -500,13 +592,41 @@ static void mon_on_render(PilotPanel *panel, PilotCanvas *c)
     pilot_canvas_fill_rect_v1(c, total_w - 1, 0, 1, total_h, border_rgba,
                               PILOT_CANVAS_BLEND_NONE);
 
-    for (int i = 0; i < lines.nlines; ++i) {
-        int y = pad_y + i * lh;
-        u32 fg = 0xFFE8F4FFu;
-        if (i == 0 && (g_mon_show & MON_SHOW_TEMP))
-            fg = temp_color(hint);
-        pilot_canvas_draw_osd_text_v1(c, pad_x, y, scale, fg, 0u,
-                                      lines.line[i]);
+    if (style == MON_STYLE_COMPACT) {
+        /* Draw the single row segment by segment so temperature segments keep
+         * the legacy threshold colours. */
+        char work[MON_LINE_MAX];
+        memcpy(work, lines.line[0], sizeof(work));
+        work[sizeof(work) - 1] = '\0';
+        int y = (total_h - 7 * scale) / 2;
+        int x = pad_x;
+        int start = 0;
+        for (int s = 0; s <= lines.nsegs; ++s) {
+            int end = (s < lines.nsegs) ? lines.seg_start[s] : (int)strlen(work);
+            if (end <= start)
+                continue;
+            int seg_len = end - start;
+            if (x + seg_len * adv > total_w - pad_x)
+                break;
+            char keep = work[end];
+            work[end] = '\0';
+            u32 fg = (s < lines.nsegs && lines.seg_color[s])
+                         ? lines.seg_color[s]
+                         : 0xFFE8F4FFu;
+            pilot_canvas_draw_osd_text_v1(c, x, y, scale, fg, 0u, work + start);
+            work[end] = keep;
+            x += seg_len * adv;
+            start = end;
+        }
+    } else {
+        for (int i = 0; i < lines.nlines; ++i) {
+            int y = pad_y + i * lh;
+            u32 fg = 0xFFE8F4FFu;
+            if (i == 0 && (show & MON_SHOW_TEMP))
+                fg = temp_color((int16_t)hint);
+            pilot_canvas_draw_osd_text_v1(c, pad_x, y, scale, fg, 0u,
+                                          lines.line[i]);
+        }
     }
 
     pilot_canvas_end_batch_v1(c);
@@ -532,6 +652,42 @@ void canvas_mon_widget_init(void)
         .on_cfg_save = NULL,
     };
     g_mon_panel = canvas_panel_register(&desc);
+}
+
+void canvas_mon_widget_set_style(int style, int invalidate)
+{
+    int st = (style == MON_STYLE_EXPANDED) ? MON_STYLE_EXPANDED
+                                           : MON_STYLE_COMPACT;
+    pthread_mutex_lock(&g_mon_lock);
+    int changed = (g_mon_style != st);
+    g_mon_style = st;
+    pthread_mutex_unlock(&g_mon_lock);
+    if (invalidate && g_mon_panel && changed)
+        canvas_panel_invalidate(g_mon_panel, 0);
+}
+
+int canvas_mon_widget_get_style(void)
+{
+    pthread_mutex_lock(&g_mon_lock);
+    int st = g_mon_style;
+    pthread_mutex_unlock(&g_mon_lock);
+    return st;
+}
+
+int canvas_mon_widget_last_cmos_c10(void)
+{
+    pthread_mutex_lock(&g_mon_lock);
+    int16_t v = g_mon_cmos_hint;
+    pthread_mutex_unlock(&g_mon_lock);
+    return v;
+}
+
+int canvas_mon_widget_last_body_c10(void)
+{
+    pthread_mutex_lock(&g_mon_lock);
+    int16_t v = g_mon_body_hint;
+    pthread_mutex_unlock(&g_mon_lock);
+    return v;
 }
 
 void canvas_mon_widget_set_enabled(int enabled, int invalidate)
