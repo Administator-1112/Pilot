@@ -1,0 +1,9 @@
+{
+  "name": "shutter_angle",
+  "description": "True Shutter Angle display and dial control for Movie and S&Q Motion modes: Cinema / 5 deg / 15 deg step modes, automatic recalculation across frame-rate changes, and live AE angle readout in non-manual exposure modes",
+  "version": "0.1.0",
+  "abi": 2,
+  "devices": ["a6700"],
+  "modules": ["pilot_shutter_angle_ap.so"],
+  "requires": ["pilot_menu_ui.so"]
+}
