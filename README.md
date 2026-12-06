@@ -35,3 +35,7 @@ A module only needs to implement `pilot_module_init` to use files, logging, time
 - [Module development & builds](docs/DEVELOPMENT.md) (中文)
 - [General patch tools](tools/README.md) (中文)
 - [Download modules & framework](https://github.com/Himpq/Pilot/releases)
+
+## Sponsors
+
+Thank you to our supporters — see [SPONSORS.md](SPONSORS.md).

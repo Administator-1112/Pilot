@@ -35,3 +35,7 @@ Feel free to open an issue to report bugs, suggest new ideas, or even share your
 - [模块开发与构建](docs/DEVELOPMENT.md)
 - [通用补丁工具](tools/README.md)
 - [下载模块和框架](https://github.com/Himpq/Pilot/releases)
+
+## 赞助与致谢
+
+感谢每一位支持本项目的朋友，详见 [SPONSORS.md](SPONSORS.md)。
