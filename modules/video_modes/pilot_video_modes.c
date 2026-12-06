@@ -55,7 +55,7 @@ static const char *const kModeNames[VMODE_COUNT] = {
     "6K 420 (24/50p)",
     "1080p (6K OS)",
     "4K OpenGate (24/25/50p)",
-    "5.76K OpenGate (24-25p)"
+    "5.76K OpenGate (24p/25p)"
 };
 
 /* --- Shared hardware bases --- */
@@ -1871,8 +1871,8 @@ static void update_format_labels(int mode) {
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
     } else if (mode == VMODE_OG57K) {
         (void)pilot_ui_set_rid_override(RID_XAVC_HS_4K, "HS 5.76K OG (24p)");
-        (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 5.76K OG (24-25p)");
-        (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 5.76K OG (24-25p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_S_4K,  "S 5.76K OG (24p/25p)");
+        (void)pilot_ui_set_rid_override(RID_XAVC_SI_4K, "S-I 5.76K OG (24p/25p)");
         (void)pilot_ui_set_rid_override(RID_XAVC_S_HD,  0);
         (void)pilot_ui_set_rid_override(RID_XAVC_SI_HD, 0);
     } else {
