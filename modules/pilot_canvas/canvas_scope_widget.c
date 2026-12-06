@@ -591,7 +591,7 @@ static PilotUiOption g_sub_global_opts[] = {
 static void on_focus_distance_opt(PilotUiOption *opt, void *user)
 {
     (void)user;
-    canvas_focus_distance_widget_set_enabled(opt->value != 0, 1);
+    canvas_focus_distance_widget_set_enabled(opt ? opt->value : 0, 1);
     canvas_config_mark_dirty();
 }
 
@@ -809,8 +809,8 @@ static PilotUiOption g_scope_options[] = {
     {
         .label        = "对焦距离",
         .kind         = PILOT_UI_OPT_ENUM,
-        .choices      = k_onoff_choices,
-        .choice_count = 2,
+        .choices      = k_focal_choices,
+        .choice_count = 3,
         .on_change    = on_focus_distance_opt,
     },
     {
@@ -989,7 +989,7 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
     } else if (strcmp(key, "status_lock") == 0) {
         apply_mon_lock = v ? 1 : 0;
     } else if (strcmp(key, "focus_distance") == 0) {
-        apply_focus_distance = v ? 1 : 0;
+        apply_focus_distance = (v < 0) ? 0 : (v > 2 ? 2 : v);
         g_scope_options[4].value = apply_focus_distance;
     } else if (strcmp(key, "gamma") == 0 && v >= 0 && v < SCOPE_GAMMA_COUNT) {
         g_scope_gamma = v;
@@ -1113,7 +1113,7 @@ void canvas_scope_widget_init(void)
     g_scope_options[2].label   = cs->menu_focal;
     g_scope_options[3].label   = cs->menu_global;
     g_scope_options[4].label   = cs->menu_focus_distance;
-    g_scope_options[4].choices = cs->onoff_choices;
+    g_scope_options[4].choices = cs->focus_distance_choices;
 
     g_sub_scope_opts[0].label   = cs->opt_scope_mode;
     g_sub_scope_opts[0].choices = cs->mode_choices;

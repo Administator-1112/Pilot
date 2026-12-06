@@ -148,10 +148,10 @@ static void focus_distance_trace(int page, int attached, int held)
           lens_flags_rc, lens_raw_rc, lens_flags[3], lens_raw[3], lens_raw[2]);
 }
 
-static FocusDistance focus_distance_read(int page, int attached)
+static FocusDistance focus_distance_read(int page, int attached, int mode)
 {
     FocusDistance sample = {0};
-    int held = canvas_shutter_half_held();
+    int held = (mode == 2) ? 1 : canvas_shutter_half_held();
     focus_distance_trace(page, attached, held);
     if (!page || !attached || !held)
         return sample;
@@ -181,10 +181,12 @@ void canvas_focus_distance_widget_init(void)
     g_focus_input_ready = canvas_install_shutter_input();
 }
 
-void canvas_focus_distance_widget_set_enabled(int enabled, int invalidate)
+void canvas_focus_distance_widget_set_enabled(int mode, int invalidate)
 {
+    if (mode < 0) mode = 0;
+    if (mode > 2) mode = 2;
     pthread_mutex_lock(&g_focus_distance_lock);
-    g_focus_distance_enabled = enabled != 0;
+    g_focus_distance_enabled = mode;
     if (!g_focus_distance_enabled)
         g_focus_distance = (FocusDistance){0};
     pthread_mutex_unlock(&g_focus_distance_lock);
@@ -196,16 +198,17 @@ void canvas_focus_distance_widget_set_enabled(int enabled, int invalidate)
 int canvas_focus_distance_widget_is_enabled(void)
 {
     pthread_mutex_lock(&g_focus_distance_lock);
-    int enabled = g_focus_distance_enabled;
+    int mode = g_focus_distance_enabled;
     pthread_mutex_unlock(&g_focus_distance_lock);
-    return enabled;
+    return mode;
 }
 
 void canvas_focus_distance_widget_tick(void)
 {
-    if (!g_focus_distance_panel || !g_focus_input_ready ||
+    int mode = canvas_focus_distance_widget_is_enabled();
+    if (!g_focus_distance_panel ||
         !g_api || !g_api->cp_mem || !g_api->cp_mem->read ||
-        !canvas_focus_distance_widget_is_enabled())
+        mode == 0 || (mode == 1 && !g_focus_input_ready))
         return;
     static int firmware;
     int page = canvas_pilot_page_visible();
@@ -227,7 +230,7 @@ void canvas_focus_distance_widget_tick(void)
         if (firmware != 1)
             return;
     }
-    FocusDistance next = focus_distance_read(page, attached);
+    FocusDistance next = focus_distance_read(page, attached, mode);
 
     pthread_mutex_lock(&g_focus_distance_lock);
     FocusDistance previous = g_focus_distance;

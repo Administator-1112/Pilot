@@ -28,6 +28,7 @@ typedef struct PilotCanvasStrings {
     const char *disp_choices[2];
     const char *lock_choices[2];
     const char *focal_choices[3];
+    const char *focus_distance_choices[3];
     const char *onoff_choices[2];
 } PilotCanvasStrings;
 
@@ -55,6 +56,7 @@ static const PilotCanvasStrings k_canvas_strings[2] = {
         .disp_choices    = { "Always On", "DISP Page" },
         .lock_choices    = { "Off", "Locked" },
         .focal_choices   = { "Off", "Zoom 2s", "Always On" },
+        .focus_distance_choices = { "Off", "Half-Press", "Always On" },
         .onoff_choices   = { "Off", "On" },
     },
     [PILOT_UI_LANG_ZH] = {
@@ -80,6 +82,7 @@ static const PilotCanvasStrings k_canvas_strings[2] = {
         .disp_choices    = { "常驻显示", "独立 DISP 页" },
         .lock_choices    = { "关", "锁定" },
         .focal_choices   = { "关闭", "变焦弹出 2秒", "始终显示" },
+        .focus_distance_choices = { "关闭", "半按显示", "常驻显示" },
         .onoff_choices   = { "关闭", "开启" },
     },
 };
