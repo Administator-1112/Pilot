@@ -990,7 +990,7 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         apply_mon_lock = v ? 1 : 0;
     } else if (strcmp(key, "focus_distance") == 0) {
         apply_focus_distance = v ? 1 : 0;
-        g_scope_options[5].value = apply_focus_distance;
+        g_scope_options[4].value = apply_focus_distance;
     } else if (strcmp(key, "gamma") == 0 && v >= 0 && v < SCOPE_GAMMA_COUNT) {
         g_scope_gamma = v;
         g_sub_scope_opts[2].value = v;
@@ -1108,13 +1108,12 @@ void canvas_scope_widget_init(void)
     };
     g_scope_panel = canvas_panel_register(&desc);
     const PilotCanvasStrings *cs = canvas_ui_str();
-    g_scope_options[0].label = cs->menu_scope;
-    g_scope_options[1].label = cs->menu_fc;
-    g_scope_options[2].label = cs->menu_focal;
-    g_scope_options[3].label = cs->menu_status;
-    g_scope_options[4].label = cs->menu_global;
-    g_scope_options[5].label = cs->menu_focus_distance;
-    g_scope_options[5].choices = cs->onoff_choices;
+    g_scope_options[0].label   = cs->menu_scope;
+    g_scope_options[1].label   = cs->menu_fc;
+    g_scope_options[2].label   = cs->menu_focal;
+    g_scope_options[3].label   = cs->menu_global;
+    g_scope_options[4].label   = cs->menu_focus_distance;
+    g_scope_options[4].choices = cs->onoff_choices;
 
     g_sub_scope_opts[0].label   = cs->opt_scope_mode;
     g_sub_scope_opts[0].choices = cs->mode_choices;
