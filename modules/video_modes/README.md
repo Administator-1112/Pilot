@@ -9,7 +9,12 @@
 - **4K OpenGate**：输出 `3840×2560`。NTSC 为 HS / S / S-I 4K 24p，PAL 为 HS 4K 50p 或 S / S-I 4K 25p、50p
 - **5.76K OpenGate**：输出 `5760×3840`。NTSC 为 HS / S / S-I 4K 24p，PAL 为 S / S-I 4K 25p
 
-![Video Mode 菜单](assets/videoMode_menu.png)
+<table>
+  <tr>
+    <td><img src="assets/videoMode_menu.png" alt="Video Mode 菜单" width="100%"></td>
+    <td><img src="assets/videoMode_lv_spec.png" alt="Live View 规格指示" width="100%"></td>
+  </tr>
+</table>
 
 ## 依赖
 
