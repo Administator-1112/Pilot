@@ -124,18 +124,53 @@ static int g_started       = 0;
 static int g_cp_ready      = 0;
 static int g_desired_mode  = VMODE_STOCK;
 static int g_applied_mode  = VMODE_STOCK;
-static int g_in_vmod_switch = 0;
+static volatile int g_in_vmod_switch = 0;
+static volatile int g_hook_unpatching = 0;
 static int g_need_lcd_reinit = 0;
 static int g_active_og_lcd = 0;
 static u32 g_yuv_layout_events = 0;
 static u32 g_yuv_layout_handled = 0;
 static int g_switch_blocked = 0;
 static int g_stock_saved_for_restart = 0;
+static u64 g_appfw_base = 0;
+
+/* Safe sysmodes: 2=REC_STILL, 3=REC_MOVIE, 4=PLAY_STILL, 5=PLAY_MOVIE.
+ * On A6700 FW 2.00, S&Q and Time-lapse run with sysmode=3 (REC_MOVIE) while
+ * model::exposure_mode (BSS 0x8D3DE48, getter 0x2F82748) distinguishes them:
+ *   0..11 = STILL, 12..16 & 27 = MOVIE,
+ *   17..21 & 28 = S&Q, 22..26 & 29 = TIMELAPSE. */
+#define APPFW_EXPOSURE_MODE_OFF 0x8D3DE48ULL
+
+static inline int is_foreign_sysmode(u32 sm) {
+    return sm != 2u && sm != 3u && sm != 4u && sm != 5u;
+}
+
+static inline int is_sq_or_tl_exposure_mode(u32 em) {
+    return (em >= 17u && em <= 26u) || em == 28u || em == 29u;
+}
+
+static u32 read_appfw_exposure_mode(void) {
+    u64 base = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
+    if (!base)
+        base = pm_find_so_base("appFw.so");
+    if (!base)
+        return 0u;
+    return *(const volatile u32 *)(uintptr_t)(base + APPFW_EXPOSURE_MODE_OFF);
+}
+
+static u32 read_appfw_sysmode(const PilotApi *api);
+
+static int is_sq_context(const PilotApi *api, u32 *out_sm, u32 *out_em) {
+    u32 sm = api ? read_appfw_sysmode(api) : 3u;
+    u32 em = read_appfw_exposure_mode();
+    if (out_sm) *out_sm = sm;
+    if (out_em) *out_em = em;
+    return is_foreign_sysmode(sm) || is_sq_or_tl_exposure_mode(em);
+}
 
 typedef void *(*find_pending_seq_fn)(void *mgr, u32 seq_id);
 typedef uintptr_t (*vdf_call_fn)(u32 route, const u8 *data, u32 size, u8 *reply, u32 reply_size);
 static vdf_call_fn g_orig_vdf_call = 0;
-static u64 g_appfw_base = 0;
 static int g_vdf_hook_armed = 0;
 
 /* Backups for byte-exact hot restore */
@@ -351,6 +386,223 @@ static void install_vdf_call_hook(const PilotApi *api) {
     } else {
         pm_emit_log(api, "VMOD_VDF_HOOK skip=PATCH_FAILED");
     }
+}
+
+/* =========================================================================
+ *  S&Q pre-entry protection: synchronous unpatch on foreign sysmode writes
+ * ========================================================================= */
+static int  apply_video_mode(const PilotApi *api, int mode, int enable);
+static u32  read_movie_setting(u64 appfw, u32 off);
+static int  apply_movie_menu_filter(const PilotApi *api, u64 appfw, int mode, int pal);
+static void update_format_labels(int mode);
+static void set_lv_spec_mode(const PilotApi *api, int mode);
+static void vmod_sync_menu_stock(void);
+
+#define APPFW_SYSMODE_REQ_OFF 0x8D2E29CULL
+#define VMOD_SYSMODE_CAVE_OFF 0x370BBE0ULL
+#define VMOD_SITE_COMMIT_STR  0x2E5C800ULL /* str w0, [x1, #0x298] */
+#define VMOD_SITE_REQ_STR     0x2E5C818ULL /* str w0, [x1, #0x29c] */
+
+typedef void (*vmod_set_req_sysmode_fn)(u32, u32);
+static vmod_set_req_sysmode_fn g_orig_sysmode_set = 0;
+static int g_sysmode_hook_armed = 0;
+static int g_sysmode_commit_hooks_armed = 0;
+
+static void vmod_acquire_switch_lock(void) {
+    int exp = 0;
+    while (!__atomic_compare_exchange_n(&g_in_vmod_switch, &exp, 1,
+                                        0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        exp = 0;
+        usleep(2000);
+    }
+}
+
+static int vmod_unpatch_for_foreign(u32 new_sm) {
+    int mode = __atomic_load_n(&g_applied_mode, __ATOMIC_ACQUIRE);
+    if (mode == VMODE_STOCK || !g_api) {
+        update_format_labels(VMODE_STOCK);
+        vmod_sync_menu_stock();
+        return 1;
+    }
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&g_in_vmod_switch, &expected, 1,
+                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return 0;
+
+    char line[96];
+    snprintf(line, sizeof(line), "VMOD_SQ_UNPATCH start mode=%s sm=%u", kModeNames[mode], new_sm);
+    pm_emit_log(g_api, line);
+
+    __atomic_store_n(&g_hook_unpatching, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_applied_mode, VMODE_STOCK, __ATOMIC_RELEASE);
+    vmod_sync_menu_stock();
+
+    vmod_patch_begin(g_api);
+    int done = 0;
+    for (int attempt = 0; attempt < 3 && !done; ++attempt) {
+        done = apply_video_mode(g_api, mode, 0);
+        if (!done)
+            usleep(10000);
+    }
+    if (done) {
+        u64 appfw = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
+        if (!appfw)
+            appfw = pm_find_so_base("appFw.so");
+        if (appfw) {
+            u32 region = read_movie_setting(appfw, VMOD_REGION_GETTER_OFF);
+            if (region <= 1u)
+                (void)apply_movie_menu_filter(g_api, appfw, VMODE_STOCK, region == 1u);
+        }
+    }
+    vmod_patch_end();
+
+    if (done) {
+        update_format_labels(VMODE_STOCK);
+        set_lv_spec_mode(g_api, VMODE_STOCK);
+        __atomic_store_n(&g_active_og_lcd, 0, __ATOMIC_RELEASE);
+        (void)save_config_mode(g_api, VMODE_STOCK);
+    } else {
+        __atomic_store_n(&g_applied_mode, mode, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&g_hook_unpatching, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
+
+    snprintf(line, sizeof(line), "VMOD_SQ_UNPATCH %s sm=%u", done ? "ok" : "FAIL", new_sm);
+    pm_emit_log(g_api, line);
+    return done;
+}
+
+static void sysmode_set_hook(u32 sysmode, u32 option) {
+    if (is_foreign_sysmode(sysmode) || is_sq_or_tl_exposure_mode(read_appfw_exposure_mode()))
+        (void)vmod_unpatch_for_foreign(sysmode);
+    g_orig_sysmode_set(sysmode, option);
+}
+
+static void install_sysmode_hook(const PilotApi *api) {
+    if (g_sysmode_hook_armed || !api || !api->memory_read || !api->memory_patch)
+        return;
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw) return;
+    __atomic_store_n(&g_appfw_base, appfw, __ATOMIC_RELEASE);
+
+    static const u32 expected[4] = {
+        0xA9B67BFDu, 0x910003FDu, 0xA90153F3u, 0x910203B3u
+    };
+    u64 site = appfw + APPFW_SET_REQ_SYSMODE_OFF;
+    u32 orig[4] = {0, 0, 0, 0};
+    if (api->memory_read((uintptr_t)site, orig, sizeof(orig)) != PILOT_STATUS_OK ||
+        memcmp(orig, expected, sizeof(orig)) != 0) {
+        pm_emit_log(api, "VMOD_SYSMODE_HOOK skip=BYTES_MISMATCH");
+        return;
+    }
+    void *island = mmap(0, 4096, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (island == MAP_FAILED) {
+        pm_emit_log(api, "VMOD_SYSMODE_HOOK skip=MMAP_FAILED");
+        return;
+    }
+    u32 *stub = (u32 *)island;
+    stub[0] = expected[0];
+    stub[1] = expected[1];
+    stub[2] = expected[2];
+    stub[3] = expected[3];
+    stub[4] = 0x58000050u; /* ldr x16, [pc, #8] */
+    stub[5] = 0xD61F0200u; /* br x16 */
+    u64 cont = site + 16ULL;
+    memcpy(&stub[6], &cont, sizeof(cont));
+    __builtin___clear_cache((char *)island, (char *)island + 64);
+    if (mprotect(island, 4096, PROT_READ | PROT_EXEC) != 0) {
+        munmap(island, 4096);
+        pm_emit_log(api, "VMOD_SYSMODE_HOOK skip=MPROTECT_FAILED");
+        return;
+    }
+    g_orig_sysmode_set = (vmod_set_req_sysmode_fn)(uintptr_t)island;
+    struct {
+        u32 ldr_x16;
+        u32 br_x16;
+        u64 target;
+    } tramp = { 0x58000050u, 0xD61F0200u, (u64)(uintptr_t)sysmode_set_hook };
+    if (api->memory_patch((uintptr_t)site, orig, &tramp, sizeof(tramp)) != PILOT_STATUS_OK) {
+        pm_emit_log(api, "VMOD_SYSMODE_HOOK skip=PATCH_FAILED");
+        return;
+    }
+    g_sysmode_hook_armed = 1;
+    pm_emit_log(api, "VMOD_SYSMODE_HOOK ok=1 site=0x2d89dd4");
+}
+
+static void vmod_store_sysmode(u64 off, u32 val) {
+    u64 base = __atomic_load_n(&g_appfw_base, __ATOMIC_ACQUIRE);
+    if (!base)
+        base = pm_find_so_base("appFw.so");
+    if (base)
+        *(volatile u32 *)(uintptr_t)(base + off) = val;
+}
+
+static void sysmode_commit_hook(u32 val) {
+    if (is_foreign_sysmode(val) || is_sq_or_tl_exposure_mode(read_appfw_exposure_mode()))
+        (void)vmod_unpatch_for_foreign(val);
+    vmod_store_sysmode(APPFW_SYSMODE_OFF, val);
+}
+
+static void sysmode_req_hook(u32 val) {
+    if (is_foreign_sysmode(val) || is_sq_or_tl_exposure_mode(read_appfw_exposure_mode()))
+        (void)vmod_unpatch_for_foreign(val);
+    vmod_store_sysmode(APPFW_SYSMODE_REQ_OFF, val);
+}
+
+static void install_sysmode_commit_hooks(const PilotApi *api) {
+    if (g_sysmode_commit_hooks_armed || !api || !api->memory_read || !api->memory_patch)
+        return;
+    u64 appfw = pm_find_so_base("appFw.so");
+    if (!appfw) return;
+    __atomic_store_n(&g_appfw_base, appfw, __ATOMIC_RELEASE);
+
+    u8 cave[32];
+    if (api->memory_read((uintptr_t)(appfw + VMOD_SYSMODE_CAVE_OFF), cave, sizeof(cave)) != PILOT_STATUS_OK)
+        return;
+    for (unsigned i = 0; i < sizeof(cave); ++i) {
+        if (cave[i] != 0) {
+            pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=NOT_ZERO");
+            return;
+        }
+    }
+
+    struct {
+        u32 ldr_x17;
+        u32 br_x17;
+        u64 target;
+    } stubs[2] = {
+        { 0x58000051u, 0xD61F0220u, (u64)(uintptr_t)sysmode_commit_hook },
+        { 0x58000051u, 0xD61F0220u, (u64)(uintptr_t)sysmode_req_hook },
+    };
+    u8 zeros[32] = {0};
+    if (api->memory_patch((uintptr_t)(appfw + VMOD_SYSMODE_CAVE_OFF), zeros,
+                          stubs, sizeof(stubs)) != PILOT_STATUS_OK) {
+        pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=PATCH_FAILED");
+        return;
+    }
+
+    u32 orig_commit = 0xB9029820u; /* str w0, [x1, #0x298] */
+    u32 br_commit   = 0x14000000u |
+        (u32)(((int64_t)(VMOD_SYSMODE_CAVE_OFF - VMOD_SITE_COMMIT_STR) / 4) & 0x3FFFFFF);
+    u32 orig_req    = 0xB9029C20u; /* str w0, [x1, #0x29c] */
+    u32 br_req      = 0x14000000u |
+        (u32)(((int64_t)(VMOD_SYSMODE_CAVE_OFF + 16ULL - VMOD_SITE_REQ_STR) / 4) & 0x3FFFFFF);
+
+    int ok = api->memory_patch((uintptr_t)(appfw + VMOD_SITE_COMMIT_STR), &orig_commit, &br_commit, 4u) == PILOT_STATUS_OK &&
+             api->memory_patch((uintptr_t)(appfw + VMOD_SITE_REQ_STR),    &orig_req,    &br_req,    4u) == PILOT_STATUS_OK;
+    u8 back[32];
+    u32 s0 = 0, s1 = 0;
+    if (!ok ||
+        api->memory_read((uintptr_t)(appfw + VMOD_SYSMODE_CAVE_OFF), back, 32u) != PILOT_STATUS_OK ||
+        memcmp(back, stubs, 32u) != 0 ||
+        api->memory_read((uintptr_t)(appfw + VMOD_SITE_COMMIT_STR), &s0, 4u) != PILOT_STATUS_OK || s0 != br_commit ||
+        api->memory_read((uintptr_t)(appfw + VMOD_SITE_REQ_STR),    &s1, 4u) != PILOT_STATUS_OK || s1 != br_req) {
+        pm_emit_log(api, "VMOD_SYSMODE_CAVE skip=VERIFY_FAILED");
+        return;
+    }
+    g_sysmode_commit_hooks_armed = 1;
+    pm_emit_log(api, "VMOD_SYSMODE_CAVE ok=1 cave=0x370bbe0");
 }
 
 /* Run a single appFw sequence (e.g. 0x38 / 0x39 power-save pause/resume around
@@ -1850,6 +2102,17 @@ static int prepare_al_dmm(const PilotApi *api, u32 original_sysmode, int *in_pla
 static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_mode, int is_boot) {
     if (from_mode == to_mode)
         return SWITCH_OK;
+    if (to_mode != VMODE_STOCK) {
+        u32 entry_sm = 0, entry_em = 0;
+        if (is_sq_context(api, &entry_sm, &entry_em)) {
+            char rline[96];
+            snprintf(rline, sizeof(rline), "VMOD_SWITCH_REFUSED sm=%u em=%u to=%d",
+                     entry_sm, entry_em, to_mode);
+            pm_emit_log(api, rline);
+            show_toast("Video Mode: disabled in S&Q", 4000u);
+            return SWITCH_FAILED;
+        }
+    }
     if (!check_mode_uipc(api, from_mode, to_mode))
         return SWITCH_FAILED;
 
@@ -1869,7 +2132,7 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
     int rollback_ok = 1;
     int settings_restore_ok = 1;
 
-    __atomic_store_n(&g_in_vmod_switch, 1, __ATOMIC_RELEASE);
+    vmod_acquire_switch_lock();
     vmod_patch_begin(api);
     if (from_al != to_al)
         ok = prepare_al_dmm(api, original_sysmode, &in_playback);
@@ -1910,6 +2173,7 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
         }
     }
     vmod_patch_end();
+    __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
 
     if (did_ps)
         run_appfw_seq(api, APPFW_SEQ_ID_PS_END);
@@ -1925,7 +2189,15 @@ static enum SwitchResult switch_mode(const PilotApi *api, int from_mode, int to_
         movie_ready = run_mode_transition(api, original_sysmode);
     int reload_ok = 0;
     if (ok) {
-        reload_ok = movie_ready && reload_movie_pipeline(api, to_mode, is_boot);
+        u32 sm_now = 0, em_now = 0;
+        if (is_sq_context(api, &sm_now, &em_now)) {
+            char rline[96];
+            snprintf(rline, sizeof(rline), "VMOD_RELOAD skip=SQ sm=%u em=%u", sm_now, em_now);
+            pm_emit_log(api, rline);
+            reload_ok = 1;
+        } else {
+            reload_ok = movie_ready && reload_movie_pipeline(api, to_mode, is_boot);
+        }
     } else if (rollback_ok && settings_restore_ok && movie_ready && wrote) {
         rollback_ok = reload_movie_pipeline(api, from_mode, is_boot);
     }
@@ -1956,6 +2228,21 @@ static void on_vmode_changed(PilotUiOption *opt, void *user) {
     if (!opt) return;
     int next = opt->value;
     if (next < 0 || next >= VMODE_COUNT) next = VMODE_STOCK;
+
+    if (next != VMODE_STOCK && g_api) {
+        u32 sm = 0, em = 0;
+        if (is_sq_context(g_api, &sm, &em)) {
+            char rline[96];
+            snprintf(rline, sizeof(rline), "VMOD_MENU_REFUSED sm=%u em=%u to=%d", sm, em, next);
+            pm_emit_log(g_api, rline);
+            show_toast("Video Mode: disabled in S&Q", 4000u);
+            pthread_mutex_lock(&g_state_lock);
+            opt->value = VMODE_STOCK;
+            g_desired_mode = VMODE_STOCK;
+            pthread_mutex_unlock(&g_state_lock);
+            return;
+        }
+    }
 
     int need_switch;
     pthread_mutex_lock(&g_state_lock);
@@ -2003,6 +2290,14 @@ static PilotUiOption g_vmode_options[] = {
         .on_change = on_vmode_changed,
     },
 };
+
+static void vmod_sync_menu_stock(void) {
+    pthread_mutex_lock(&g_state_lock);
+    g_desired_mode = VMODE_STOCK;
+    g_vmode_options[0].value = VMODE_STOCK;
+    pthread_cond_signal(&g_state_cond);
+    pthread_mutex_unlock(&g_state_lock);
+}
 
 /* Check whether CP RAM was wiped back to stock (e.g., after soft power-off/on
  * STR wake or Auto Power Off standby wake where AP stays alive while CP reboots).
@@ -2056,6 +2351,13 @@ static int check_cp_reset_to_stock(const PilotApi *api, int mode) {
 
 static void reapply_mode_after_wake(const PilotApi *api, int cur) {
     char line[128];
+    u32 cur_sm = 0, cur_em = 0;
+    int in_sq = is_sq_context(api, &cur_sm, &cur_em);
+    if (cur_sm != 3u || in_sq || __atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE)) {
+        snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY skip sm=%u em=%u", cur_sm, cur_em);
+        pm_emit_log(api, line);
+        return;
+    }
     PilotStatus ready = pm_cp_wait_nonzero_u16(api, CP_IDX3_VA, 16u, 50u, 50u);
     if (ready != PILOT_STATUS_OK || !check_mode_uipc(api, cur, cur)) {
         snprintf(line, sizeof(line), "VMOD_WAKE_REAPPLY mode=%s preflight_fail ready=%d",
@@ -2066,7 +2368,7 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
     }
 
     wait_appfw_settle(api, 0u);
-    __atomic_store_n(&g_in_vmod_switch, 1, __ATOMIC_RELEASE);
+    vmod_acquire_switch_lock();
     vmod_patch_begin(api);
     u32 original_sysmode = read_appfw_sysmode(api);
     int in_playback = 0;
@@ -2079,6 +2381,7 @@ static void reapply_mode_after_wake(const PilotApi *api, int cur) {
     if (!ok)
         (void)vmod_patch_rollback(0);
     vmod_patch_end();
+    __atomic_store_n(&g_in_vmod_switch, 0, __ATOMIC_RELEASE);
     int restore_mode = in_playback ||
                        (uses_al && original_sysmode == 3u && read_appfw_sysmode(api) != original_sysmode);
     if (ok) {
@@ -2154,6 +2457,21 @@ static void *vmode_worker(void *unused) {
     pthread_mutex_unlock(&g_state_lock);
 
     apply_always_on_og_playback(api);
+    install_sysmode_hook(api);
+    install_sysmode_commit_hooks(api);
+
+    if (init_mode != VMODE_STOCK) {
+        u32 boot_sm = 0, boot_em = 0;
+        if (is_sq_context(api, &boot_sm, &boot_em)) {
+            snprintf(line, sizeof(line), "VMOD_BOOT_FOREIGN sm=%u em=%u -> Stock", boot_sm, boot_em);
+            pm_emit_log(api, line);
+            init_mode = VMODE_STOCK;
+            update_format_labels(VMODE_STOCK);
+            set_lv_spec_mode(api, VMODE_STOCK);
+            vmod_sync_menu_stock();
+            (void)save_config_mode(api, VMODE_STOCK);
+        }
+    }
 
     if (init_mode != VMODE_STOCK)
         wait_appfw_settle(api, (init_mode == VMODE_OG4K || init_mode == VMODE_OG57K) ? 1500u : 0u);
@@ -2162,10 +2480,16 @@ static void *vmode_worker(void *unused) {
 
     if (init_mode != VMODE_STOCK) {
         enum SwitchResult result = switch_mode(api, VMODE_STOCK, init_mode, 1);
+        if (result == SWITCH_FAILED && !is_sq_context(api, NULL, NULL)) {
+            snprintf(line, sizeof(line), "VMOD_BOOT_RETRY init=%d", init_mode);
+            pm_emit_log(api, line);
+            sleep(2);
+            result = switch_mode(api, VMODE_STOCK, init_mode, 1);
+        }
         pthread_mutex_lock(&g_state_lock);
         if (result == SWITCH_OK)
             g_applied_mode = init_mode;
-        if (g_desired_mode == init_mode || result == SWITCH_RESTART) {
+        if (g_desired_mode == init_mode || result == SWITCH_RESTART || result != SWITCH_OK) {
             g_desired_mode = g_applied_mode;
             g_vmode_options[0].value = g_applied_mode;
         }
@@ -2201,9 +2525,24 @@ static void *vmode_worker(void *unused) {
                     __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE) == g_yuv_layout_handled) {
                     int active = g_applied_mode;
                     pthread_mutex_unlock(&g_state_lock);
-                    if (check_cp_reset_to_stock(api, active)) {
+                    u32 sm = 0, em = 0;
+                    if (is_sq_context(api, &sm, &em)) {
+                        snprintf(line, sizeof(line), "VMOD_FOREIGN_REVERT sm=%u em=%u active=%d", sm, em, active);
+                        pm_emit_log(api, line);
+                        show_toast("Video Mode: reverted to Stock (S&Q)", 4000u);
+                        pthread_mutex_lock(&g_state_lock);
+                        g_desired_mode = VMODE_STOCK;
+                        g_vmode_options[0].value = VMODE_STOCK;
+                        break;
+                    }
+                    if (sm == 3u &&
+                        !__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) &&
+                        check_cp_reset_to_stock(api, active)) {
                         usleep(50000);
-                        if (check_cp_reset_to_stock(api, active)) {
+                        if (!is_sq_context(api, &sm, NULL) && sm == 3u &&
+                            !__atomic_load_n(&g_hook_unpatching, __ATOMIC_ACQUIRE) &&
+                            __atomic_load_n(&g_applied_mode, __ATOMIC_ACQUIRE) == active &&
+                            check_cp_reset_to_stock(api, active)) {
                             do_wake_reapply = 1;
                             pthread_mutex_lock(&g_state_lock);
                             break;
@@ -2227,8 +2566,15 @@ static void *vmode_worker(void *unused) {
             continue;
         }
 
-        if (do_lcd_reinit && target == cur && (cur == VMODE_OG4K || cur == VMODE_OG57K)) {
-            handle_movie_reentry_lcd_reinit(api);
+        if (do_lcd_reinit && target == cur) {
+            if (cur == VMODE_OG4K || cur == VMODE_OG57K) {
+                handle_movie_reentry_lcd_reinit(api);
+            } else {
+                pthread_mutex_lock(&g_state_lock);
+                g_yuv_layout_handled = __atomic_load_n(&g_yuv_layout_events, __ATOMIC_ACQUIRE);
+                g_need_lcd_reinit = 0;
+                pthread_mutex_unlock(&g_state_lock);
+            }
             continue;
         }
 
