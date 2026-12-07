@@ -18,11 +18,25 @@ Pilot is a modular extension framework for Sony cameras. It supports runtime acc
   </tr>
 </table>
 
+## Modules
+
+ABI 2 · A6700 FW 2.00 — see [modules/README.md](modules/README.md) for load order and build details.
+
+| Module | Description | Release |
+|---|---|---|
+| [menu_ui](modules/menu_ui/) | Camera menu entry, module list & state | [v0.3.0](https://github.com/Himpq/Pilot/releases/tag/menu-ui-v0.3.0) |
+| [desqueeze](modules/desqueeze/) | Hardware VDF anamorphic de-squeeze (7× factors, LCD/EVF/HDMI) | [v0.1.0](https://github.com/Himpq/Pilot/releases/tag/desqueeze-v0.1.0) |
+| [pilot_canvas](modules/pilot_canvas/) | Native live-view canvas & real-time waveform | [v0.2.0](https://github.com/Himpq/Pilot/releases/tag/pilot-canvas-v0.2.0) |
+| [video_modes](modules/video_modes/) | Switcher: 2K / 4K / 5.76K OpenGate, 6K 420, 1080p oversampled | [v0.1.3-test.1](https://github.com/Himpq/Pilot/releases/tag/video-modes-v0.1.3-test.1) |
+| [pplut_still](modules/pplut_still/) | Picture Profile LUTs (PPLUT1–4) in still mode | [v0.1.0-test.1](https://github.com/Himpq/Pilot/releases/tag/pplut-still-v0.1.0-test.1) |
+| [shutter_angle](modules/shutter_angle/) | True shutter angle display & dial control (Movie / S&Q) | [v0.1.0-test.1](https://github.com/Himpq/Pilot/releases/tag/shutter-angle-v0.1.0-test.1) |
+
 ## Features
 
-- **Runtime read/write**: read and modify AP / CP memory and code regions; CP writes support async operations and UIPC v4 batching.
-- **Module loading**: select and combine modules through an SD-card manifest; the framework handles loading and initialization.
-- **Files & logging**: SD-card file I/O, plus separate logs for the framework and each module.
+- **Module loading**: SD-card manifest (`/pilot/modules.json`) with dependency ordering.
+- **Memory ops**: AP/CP read/write via `PilotApi`, async UIPC v4 batching, CP alloc helpers.
+- **Hook SDK**: `sdk/pilot_general_hook.h` & `sdk/pilot_mod_util.h` for zero-boilerplate patching.
+- **Logging**: SD-card I/O plus isolated framework (`log`) and per-module (`mlog`) logs.
 
 ## Discussion
 Feel free to open an issue to report bugs, suggest new ideas, or even share your success stories!
