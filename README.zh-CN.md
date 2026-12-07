@@ -18,25 +18,11 @@ Pilot 是索尼相机的模块化扩展框架，支持运行时访问 AP / CP �
   </tr>
 </table>
 
-## Modules
-
-ABI 2 · A6700 FW 2.00 — 加载顺序与构建说明见 [modules/README.md](modules/README.md)。
-
-| 模块 | 说明 | Release |
-|---|---|---|
-| [menu_ui](modules/menu_ui/) | 相机菜单入口、模块列表与状态管理 | [v0.3.0](https://github.com/Himpq/Pilot/releases/tag/menu-ui-v0.3.0) |
-| [desqueeze](modules/desqueeze/) | 硬件 VDF 反挤压（7 种倍率，LCD/EVF/HDMI 独立开关） | [v0.1.0](https://github.com/Himpq/Pilot/releases/tag/desqueeze-v0.1.0) |
-| [pilot_canvas](modules/pilot_canvas/) | 实时取景原生画布与波形图控件 | [v0.2.0](https://github.com/Himpq/Pilot/releases/tag/pilot-canvas-v0.2.0) |
-| [video_modes](modules/video_modes/) | 2K / 4K / 5.76K OpenGate、6K 420、1080p 超采模式切换 | [v0.1.3-test.1](https://github.com/Himpq/Pilot/releases/tag/video-modes-v0.1.3-test.1) |
-| [pplut_still](modules/pplut_still/) | 静态照片模式开启 PP LUT（PPLUT1–4） | [v0.1.0-test.1](https://github.com/Himpq/Pilot/releases/tag/pplut-still-v0.1.0-test.1) |
-| [shutter_angle](modules/shutter_angle/) | 电影与 S&Q 真快门角度显示与拨盘控制 | [v0.1.0-test.1](https://github.com/Himpq/Pilot/releases/tag/shutter-angle-v0.1.0-test.1) |
-
 ## Features
 
-- **模块加载**：通过 SD 卡清单（`/pilot/modules.json`）组合模块并自动处理依赖顺序。
-- **内存操作**：`PilotApi` 统一读写 AP/CP 内存，支持异步 UIPC v4 批量写入与 CP 内存分配。
-- **Hook SDK**：提供 `sdk/pilot_general_hook.h` 与 `sdk/pilot_mod_util.h`，开箱即用完成补丁与 Hook。
-- **日志系统**：SD 卡文件 I/O，框架（`log`）与各模块（`mlog`）日志独立隔离。
+- **运行时读写**：读取和修改 AP / CP 内存及代码区，CP 写入支持异步操作和 UIPC v4 批量处理。
+- **模块加载**：通过 SD 卡清单选择和组合模块，框架负责加载与初始化。
+- **文件与日志**：支持 SD 卡文件读写，以及框架和模块的独立日志。
 
 ## Discussion
 Feel free to open an issue to report bugs, suggest new ideas, or even share your success stories!
