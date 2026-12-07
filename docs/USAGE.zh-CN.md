@@ -2,9 +2,25 @@
 
 中文 · [English](USAGE.md)
 
-框架发布下载：[Releases](https://github.com/Himpq/Pilot/releases)。适用 Sony ILCE-6700 固件 2.00，模块 ABI 为 2。电脑端工具需要 Python 3.10 或更新版本。
+框架发布下载：[Releases](https://github.com/Himpq/Pilot/releases)。适用 Sony ILCE-6700 固件 2.00，模块 ABI 为 2。
 
-## 1. 准备文件
+## 方式一：使用 Pilot Manager（图形界面，Windows 推荐）
+
+在 Windows 10 / 11 (x64) 上，可以直接使用 **Pilot Manager** 桌面端完成刷写与模块管理。它内置了完整的 Python 运行环境、`tools/pilot.py` 工具链以及 WinUSB 驱动一键安装，无需手动配置 Python 或额外下载 Zadig：
+
+![Pilot Manager AP Patch](assets/screenshots/pilot_manager_ap.png)
+
+1. 前往 [Releases](https://github.com/Himpq/Pilot/releases) 下载 `PilotManager-win64.zip`，解压后运行 `pilot-gui.exe`。
+2. 将相机调至 **大容量存储（Mass Storage）** 模式并接入电脑 USB。
+3. 在 **Devices & SD** 页检查 `054C:0336` 服务模式驱动状态，如未绑定 WinUSB 可直接点击一键安装（内置 `libwdi`）。
+4. 切换到 **AP Patch** 页，先点击 **1. Verify** 执行只读预检，确认无误后再点击 **2. Flash**；如需 CP 内存访问，再到 **UIPC v4** 页按同样流程刷入。所有写入前备份均直接从本机相机通过 USB 读取。
+5. 在 **Community** 或 **Modules** 页一键下载、校验并开关 SD 卡上的 `.so` 模块（`/pilot/modules.json`）。
+
+Linux / macOS 用户或需要手动脚本操作，请继续看下面的 **方式二**（电脑端工具需要 Python 3.10 或更新版本）。
+
+## 方式二：命令行（`tools/pilot.py`）
+
+### 1. 准备文件
 
 从 Releases 下载所需版本的 `pilot.so`。
 下载源码包或克隆仓库，在仓库根目录运行后续命令：

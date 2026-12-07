@@ -2,9 +2,25 @@
 
 English · [中文](USAGE.zh-CN.md)
 
-Framework release downloads: [Releases](https://github.com/Himpq/Pilot/releases). Target: Sony ILCE-6700 firmware 2.00, module ABI 2. The host-side tool requires Python 3.10 or newer.
+Framework release downloads: [Releases](https://github.com/Himpq/Pilot/releases). Target: Sony ILCE-6700 firmware 2.00, module ABI 2.
 
-## 1. Prepare the Files
+## Option 1: Pilot Manager (GUI, Recommended on Windows)
+
+For Windows 10 / 11 (x64), **Pilot Manager** wraps the official flashing toolchain (`tools/pilot.py`), WinUSB driver setup, and SD-card module management in a single desktop app—no local Python environment or separate Zadig download required.
+
+![Pilot Manager AP Patch](assets/screenshots/pilot_manager_ap.png)
+
+1. Download `PilotManager-win64.zip` from [Releases](https://github.com/Himpq/Pilot/releases), extract it, and run `pilot-gui.exe`.
+2. Connect the camera via USB in **Mass Storage** mode.
+3. Open **Devices & SD** to check the `054C:0336` WinUSB driver status and install it in one click if needed (via built-in `libwdi`).
+4. Open **AP Patch** and click **1. Verify** (read-only preflight) before clicking **2. Flash**. If you need CP memory / UIPC v4 features, repeat the same flow under **UIPC v4**. All pre-write backups are read directly from your camera over USB.
+5. Open **Community** or **Modules** to install, enable/disable, and update `.so` modules on your SD card (`/pilot/modules.json`).
+
+For Linux / macOS or scripted workflows, continue with **Option 2** below (requires Python 3.10 or newer).
+
+## Option 2: Command Line (`tools/pilot.py`)
+
+### 1. Prepare the Files
 
 Download `pilot.so` for the desired version from the Releases page. Download the source archive or clone the repository, and run the following commands from the repository root:
 
