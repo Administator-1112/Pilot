@@ -22,6 +22,7 @@ import {
   scanSdCards,
   toggleModule,
 } from "./api";
+import { type Lang, MESSAGES, loadInitialLang } from "./i18n";
 import type {
   CameraDevice,
   CommunityCatalog,
@@ -31,8 +32,26 @@ import type {
   SdCardInfo,
 } from "./types";
 
-type PageId = "devices" | "modules" | "community" | "logs" | "ap_patch" | "uipc";
+type PageId =
+  | "devices"
+  | "modules"
+  | "community"
+  | "logs"
+  | "ap_patch"
+  | "uipc"
+  | "settings";
 type CommunityTab = "official" | "community" | "ports";
+
+const APP_VERSION = "0.1.0";
+const PILOT_REPO_URL = "https://github.com/Himpq/Pilot";
+
+const BUILD_STACK = [
+  { name: "Tauri v2", desc: "Desktop application shell & WebView2 runtime", url: "https://tauri.app" },
+  { name: "React 19 + TypeScript + Vite", desc: "Frontend user interface", url: "https://react.dev" },
+  { name: "Rust", desc: "Native Win32 disk/USB scanning, SHA-256 & process bridge", url: "https://www.rust-lang.org" },
+  { name: "Python 3.13 Embeddable", desc: "Portable runtime for official Pilot flash toolchain", url: "https://www.python.org" },
+  { name: "Sony-PMCA-RE + pyusb + libusb", desc: "USB MSC / service mode authentication & Jiritsu transport", url: "https://github.com/ma1co/Sony-PMCA-RE" },
+];
 
 function fmtSize(bytes: number): string {
   if (bytes <= 0) return "0 B";
@@ -48,6 +67,18 @@ function fmtSize(bytes: number): string {
 
 export function App() {
   const inTauri = isTauriRuntime();
+  const [lang, setLang] = useState<Lang>(loadInitialLang);
+  const t = MESSAGES[lang];
+
+  const changeLang = (next: Lang) => {
+    setLang(next);
+    try {
+      localStorage.setItem("pilot-gui-lang", next);
+    } catch {
+      // ignore
+    }
+  };
+
   const [page, setPage] = useState<PageId>("modules");
   const [sdCards, setSdCards] = useState<SdCardInfo[]>([]);
   const [cameras, setCameras] = useState<CameraDevice[]>([]);
@@ -59,7 +90,7 @@ export function App() {
   const [logText, setLogText] = useState("");
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ err?: boolean; text: string }>({
-    text: "就绪",
+    text: MESSAGES[loadInitialLang()].ready,
   });
 
   // Patcher state
@@ -110,11 +141,11 @@ export function App() {
         } else {
           setModules([]);
         }
-        setStatusMsg({ text: `已连接 ${pick.drive} (${pick.label})` });
+        setStatusMsg({ text: t.connectedDrive(pick.drive, pick.label) });
       } else {
         setDrive("");
         setModules([]);
-        setStatusMsg({ text: "未检测到可移动 SD 卡" });
+        setStatusMsg({ text: t.noSdCard });
       }
     } catch (e) {
       setStatusMsg({ err: true, text: String(e) });
@@ -127,7 +158,7 @@ export function App() {
       .then((cams) => setCameras(cams))
       .catch(() => setCameras([]))
       .finally(() => setCamLoading(false));
-  }, [inTauri, drive]);
+  }, [inTauri, drive, t]);
 
   const loadPatchOverview = useCallback(async () => {
     if (!inTauri) return;
@@ -144,9 +175,6 @@ export function App() {
     try {
       const data = await fetchCommunityCatalog();
       setCatalog(data);
-      if (data.error) {
-        setStatusMsg({ text: `社区索引部分回退本地缓存` });
-      }
     } catch (e) {
       setStatusMsg({ err: true, text: String(e) });
     } finally {
@@ -162,12 +190,16 @@ export function App() {
 
   const activeDriveRef = useRef<string>("");
   const pageRef = useRef<PageId>(page);
+  const tRef = useRef(t);
   useEffect(() => {
     activeDriveRef.current = activeSd?.drive ?? "";
   }, [activeSd]);
   useEffect(() => {
     pageRef.current = page;
   }, [page]);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
 
   useEffect(() => {
     if (!inTauri) return;
@@ -188,12 +220,12 @@ export function App() {
         if (pageRef.current !== "modules") return;
         const targetDrive = activeDriveRef.current;
         if (!targetDrive) {
-          setStatusMsg({ err: true, text: "未检测到 SD 卡，无法导入模块" });
+          setStatusMsg({ err: true, text: tRef.current.dropNoSd });
           return;
         }
         const soFiles = paths.filter((p) => p.toLowerCase().endsWith(".so"));
         if (soFiles.length === 0) {
-          setStatusMsg({ err: true, text: "仅支持拖入 .so 模块文件" });
+          setStatusMsg({ err: true, text: tRef.current.dropOnlySo });
           return;
         }
         setBusy(true);
@@ -205,9 +237,9 @@ export function App() {
           setModules(updated);
           const label =
             soFiles.length === 1
-              ? soFiles[0].split(/[\\/]/).pop()
-              : `${soFiles.length} 个模块`;
-          setStatusMsg({ text: `已拖入并启用 ${label}` });
+              ? soFiles[0].split(/[\\/]/).pop() ?? ""
+              : tRef.current.droppedCount(soFiles.length);
+          setStatusMsg({ text: tRef.current.droppedMod(label) });
         } catch (e) {
           setStatusMsg({ err: true, text: String(e) });
         } finally {
@@ -269,7 +301,7 @@ export function App() {
     if (card?.hasPilot) {
       try {
         setModules(await listSdModules(nextDrive));
-        setStatusMsg({ text: `已切换到 ${nextDrive}` });
+        setStatusMsg({ text: t.switchedDrive(nextDrive) });
       } catch (e) {
         setModules([]);
         setStatusMsg({ err: true, text: String(e) });
@@ -303,7 +335,9 @@ export function App() {
     try {
       const updated = await toggleModule(activeSd.drive, m.name, !m.enabled);
       setModules(updated);
-      setStatusMsg({ text: `${!m.enabled ? "已启用" : "已禁用"} ${m.name}` });
+      setStatusMsg({
+        text: !m.enabled ? t.toggledOn(m.name) : t.toggledOff(m.name),
+      });
     } catch (e) {
       setStatusMsg({ err: true, text: String(e) });
     } finally {
@@ -315,8 +349,8 @@ export function App() {
     if (!activeSd || busy) return;
     const targetDrive = activeSd.drive;
     setConfirmModal({
-      title: "删除模块",
-      message: `确认从 ${targetDrive}\\pilot 删除 ${m.name} 吗？`,
+      title: t.deleteTitle,
+      message: t.deleteConfirm(targetDrive, m.name),
       danger: true,
       onConfirm: async () => {
         setConfirmModal(null);
@@ -324,7 +358,7 @@ export function App() {
         try {
           const updated = await removeModule(targetDrive, m.name);
           setModules(updated);
-          setStatusMsg({ text: `已删除 ${m.name}` });
+          setStatusMsg({ text: t.deletedMod(m.name) });
         } catch (e) {
           setStatusMsg({ err: true, text: String(e) });
         } finally {
@@ -342,7 +376,7 @@ export function App() {
       setBusy(true);
       const updated = await installModule(activeSd.drive, src, true);
       setModules(updated);
-      setStatusMsg({ text: `已导入并启用 ${src.split(/[\\/]/).pop()}` });
+      setStatusMsg({ text: t.importedMod(src.split(/[\\/]/).pop() ?? src) });
     } catch (e) {
       setStatusMsg({ err: true, text: String(e) });
     } finally {
@@ -354,7 +388,7 @@ export function App() {
     if (!activeSd) return;
     try {
       const p = await backupModulesJson(activeSd.drive);
-      setStatusMsg({ text: `已备份: ${p}` });
+      setStatusMsg({ text: t.backedUp(p) });
     } catch (e) {
       setStatusMsg({ err: true, text: String(e) });
     }
@@ -364,7 +398,7 @@ export function App() {
     if (!inTauri || patchBusy) return;
     setPatchBusy(`ap:${action}`);
     setApLog("");
-    setStatusMsg({ text: `正在执行 AP ${action}，请保持相机连接...` });
+    setStatusMsg({ text: t.runningAp(action) });
     try {
       const res = await runApAction(action);
       setApResult(res);
@@ -384,7 +418,7 @@ export function App() {
     if (!inTauri || patchBusy) return;
     if (confirmText) {
       setConfirmModal({
-        title: "确认执行 AP 写入操作",
+        title: t.confirmApTitle,
         message: confirmText,
         danger: true,
         onConfirm: () => {
@@ -401,7 +435,7 @@ export function App() {
     if (!inTauri || patchBusy) return;
     setPatchBusy(`uipc:${action}`);
     setUipcLog("");
-    setStatusMsg({ text: `正在执行 UIPC v4 ${action}，请保持相机连接...` });
+    setStatusMsg({ text: t.runningCp(action) });
     try {
       const res = await runUipcAction(action);
       setUipcResult(res);
@@ -418,7 +452,7 @@ export function App() {
     if (!inTauri || patchBusy) return;
     if (confirmText) {
       setConfirmModal({
-        title: "确认执行 CP 固件写入",
+        title: t.confirmCpTitle,
         message: confirmText,
         danger: true,
         onConfirm: () => {
@@ -433,27 +467,27 @@ export function App() {
 
   const apBadge = useMemo(() => {
     const st = apResult?.detectedState;
-    if (!st) return { cls: "muted", text: "未校验" };
-    if (st === "patched") return { cls: "ok", text: "已安装" };
-    if (st === "prepared" || st === "baseline") return { cls: "ok", text: "可写入" };
-    if (st === "patched_pilot_mismatch") return { cls: "warn", text: "pilot.so 不一致" };
-    if (st === "writer_ok") return { cls: "ok", text: "自检通过" };
-    if (st === "unknown") return { cls: "danger", text: "不匹配" };
-    if (st === "cleaned") return { cls: "muted", text: "已清理" };
-    return { cls: "danger", text: "异常" };
-  }, [apResult]);
+    if (!st) return { cls: "muted", text: t.bUnchecked };
+    if (st === "patched") return { cls: "ok", text: t.bInstalled };
+    if (st === "prepared" || st === "baseline") return { cls: "ok", text: t.bWritable };
+    if (st === "patched_pilot_mismatch") return { cls: "warn", text: t.bPilotMismatch };
+    if (st === "writer_ok") return { cls: "ok", text: t.bSelfTestOk };
+    if (st === "unknown") return { cls: "danger", text: t.bMismatch };
+    if (st === "cleaned") return { cls: "muted", text: t.bCleaned };
+    return { cls: "danger", text: t.bError };
+  }, [apResult, t]);
 
   const uipcBadge = useMemo(() => {
     const st = uipcResult?.detectedState;
-    if (!st) return { cls: "muted", text: "未校验" };
-    if (st === "patched") return { cls: "ok", text: "已安装" };
-    if (st === "baseline" || st === "mixed_safe") return { cls: "ok", text: "可写入" };
-    if (st === "writer_ok") return { cls: "ok", text: "自检通过" };
-    if (st === "danger") return { cls: "danger", text: "需修复" };
-    if (st === "unknown") return { cls: "danger", text: "不匹配" };
-    if (st === "cleaned") return { cls: "muted", text: "已清理" };
-    return { cls: "danger", text: "异常" };
-  }, [uipcResult]);
+    if (!st) return { cls: "muted", text: t.bUnchecked };
+    if (st === "patched") return { cls: "ok", text: t.bInstalled };
+    if (st === "baseline" || st === "mixed_safe") return { cls: "ok", text: t.bWritable };
+    if (st === "writer_ok") return { cls: "ok", text: t.bSelfTestOk };
+    if (st === "danger") return { cls: "danger", text: t.bNeedRepair };
+    if (st === "unknown") return { cls: "danger", text: t.bMismatch };
+    if (st === "cleaned") return { cls: "muted", text: t.bCleaned };
+    return { cls: "danger", text: t.bError };
+  }, [uipcResult, t]);
 
   const filteredLog = useMemo(() => {
     if (!logFilter.trim()) return logText;
@@ -489,7 +523,7 @@ export function App() {
   ) => {
     if (!activeSd || downloadingId) return;
     setDownloadingId(id);
-    setStatusMsg({ text: `正在下载并校验 ${label}...` });
+    setStatusMsg({ text: t.downloadingMsg(label) });
     try {
       const updated = await downloadAndInstallModule(
         activeSd.drive,
@@ -498,7 +532,7 @@ export function App() {
         fileName
       );
       setModules(updated);
-      setStatusMsg({ text: `已下载校验并安装 ${label} 到 ${activeSd.drive}\\pilot` });
+      setStatusMsg({ text: t.installedMsg(label, activeSd.drive) });
     } catch (e) {
       setStatusMsg({ err: true, text: String(e) });
     } finally {
@@ -516,19 +550,19 @@ export function App() {
           </span>
         </div>
 
-        <div className="nav-group">常规</div>
+        <div className="nav-group">{t.navGeneral}</div>
         <button
           className={`nav-item ${page === "devices" ? "active" : ""}`}
           onClick={() => setPage("devices")}
         >
-          <span>设备与存储卡</span>
+          <span>{t.navDevices}</span>
           <span className="nav-pill">{sdCards.length}</span>
         </button>
         <button
           className={`nav-item ${page === "modules" ? "active" : ""}`}
           onClick={() => setPage("modules")}
         >
-          <span>模块管理</span>
+          <span>{t.navModules}</span>
           <span className="nav-pill">
             {enabledCount}/{modules.length}
           </span>
@@ -537,30 +571,40 @@ export function App() {
           className={`nav-item ${page === "community" ? "active" : ""}`}
           onClick={() => setPage("community")}
         >
-          <span>模块社区</span>
+          <span>{t.navCommunity}</span>
         </button>
         <button
           className={`nav-item ${page === "logs" ? "active" : ""}`}
           onClick={() => setPage("logs")}
         >
-          <span>日志查看</span>
+          <span>{t.navLogs}</span>
         </button>
 
-        <div className="nav-group">固件与底层</div>
+        <div className="nav-group">{t.navFirmware}</div>
         <button
           className={`nav-item ${page === "ap_patch" ? "active" : ""}`}
           onClick={() => setPage("ap_patch")}
         >
-          <span>AP 补丁</span>
+          <span>{t.navAp}</span>
           {apResult && <span className="nav-pill">{apBadge.text}</span>}
         </button>
         <button
           className={`nav-item ${page === "uipc" ? "active" : ""}`}
           onClick={() => setPage("uipc")}
         >
-          <span>UIPC v4</span>
+          <span>{t.navUipc}</span>
           {uipcResult && <span className="nav-pill">{uipcBadge.text}</span>}
         </button>
+
+        <div className="nav-bottom">
+          <button
+            className={`nav-item ${page === "settings" ? "active" : ""}`}
+            onClick={() => setPage("settings")}
+          >
+            <span>{t.navSettings}</span>
+            <span className="nav-pill">v{APP_VERSION}</span>
+          </button>
+        </div>
       </aside>
 
       {/* Right content area */}
@@ -568,26 +612,28 @@ export function App() {
         {page === "devices" && (
           <>
             <header className="page-header">
-              <div className="page-title">设备与存储卡</div>
+              <div className="page-title">{t.navDevices}</div>
               <div className="header-actions">
                 <button className="btn" onClick={refreshAll} disabled={busy || !inTauri}>
-                  {busy ? "刷新中..." : "重新扫描"}
+                  {busy ? t.refreshing : t.rescan}
                 </button>
               </div>
             </header>
             <div className="page-body">
               <div className="group-box">
                 <div className="group-head">
-                  <span>USB Sony 相机（VID_054C）</span>
-                  <span className="mono">{camLoading ? "检测中..." : `${cameras.length} 台`}</span>
+                  <span>{t.usbSonyCameras}</span>
+                  <span className="mono">
+                    {camLoading ? t.detecting : t.unitCount(cameras.length)}
+                  </span>
                 </div>
                 {cameras.length === 0 ? (
                   <div className="info-row">
                     <div>
-                      <div className="muted">未检测到 USB 连接的 Sony 相机</div>
-                      <div className="info-sub">连接 USB 数据线并开启相机后点击「重新扫描」</div>
+                      <div className="muted">{t.noUsbCamera}</div>
+                      <div className="info-sub">{t.noUsbCameraHint}</div>
                     </div>
-                    <span className="tag muted">离线</span>
+                    <span className="tag muted">{t.offline}</span>
                   </div>
                 ) : (
                   cameras.map((cam) => (
@@ -604,14 +650,14 @@ export function App() {
 
               <div className="group-box">
                 <div className="group-head">
-                  <span>SD 存储卡（点击切换当前操作卡）</span>
-                  <span className="mono">{sdCards.length} 张</span>
+                  <span>{t.sdCardsTitle}</span>
+                  <span className="mono">{t.cardCount(sdCards.length)}</span>
                 </div>
                 {sdCards.length === 0 ? (
                   <div className="info-row">
                     <div>
-                      <div className="muted">未检测到可移动 SD 卡</div>
-                      <div className="info-sub">插入读卡器或将相机设为大容量存储 (MSC)</div>
+                      <div className="muted">{t.noSdCard}</div>
+                      <div className="info-sub">{t.noSdHint}</div>
                     </div>
                   </div>
                 ) : (
@@ -629,15 +675,15 @@ export function App() {
                           </span>
                         </div>
                         <div className="info-sub mono">
-                          剩余 {fmtSize(sd.freeBytes)} / 共 {fmtSize(sd.totalBytes)} ·{" "}
+                          {t.spaceSummary(fmtSize(sd.freeBytes), fmtSize(sd.totalBytes))} ·{" "}
                           {sd.hasPilot
-                            ? `已启用 ${sd.enabledCount} / ${sd.totalSoCount} 个模块`
-                            : "未发现 pilot/ 目录"}
+                            ? t.enabledSummary(sd.enabledCount, sd.totalSoCount)
+                            : t.noPilotDir}
                         </div>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                         <span className={`tag ${sd.hasPilot ? "ok" : "warn"}`}>
-                          {sd.hasPilot ? "Pilot 就绪" : "未安装"}
+                          {sd.hasPilot ? t.pilotReady : t.notInstalled}
                         </span>
                         <button
                           className="btn"
@@ -646,7 +692,7 @@ export function App() {
                             openInExplorer(`${sd.drive}\\pilot`);
                           }}
                         >
-                          打开目录
+                          {t.openDir}
                         </button>
                       </div>
                     </div>
@@ -661,7 +707,7 @@ export function App() {
           <>
             <header className="page-header">
               <div className="page-title">
-                模块管理{" "}
+                {t.navModules}{" "}
                 {activeSd && (
                   <span className="muted" style={{ fontWeight: 400, fontSize: 12 }}>
                     · {activeSd.drive}\pilot
@@ -670,46 +716,46 @@ export function App() {
               </div>
               <div className="header-actions">
                 <button className="btn" onClick={refreshAll} disabled={busy || !inTauri}>
-                  刷新
+                  {t.refresh}
                 </button>
                 <button
                   className="btn"
                   disabled={!activeSd?.hasPilot || !inTauri}
                   onClick={onBackup}
                 >
-                  备份配置
+                  {t.backupConfig}
                 </button>
                 <button
                   className="btn primary"
                   disabled={!activeSd || busy || !inTauri}
                   onClick={onInstall}
                 >
-                  导入 .so
+                  {t.importSo}
                 </button>
               </div>
             </header>
             <div className="page-body">
               {!activeSd ? (
                 <div className="placeholder">
-                  <h3>未检测到 SD 卡</h3>
-                  <p>请插入装有 Pilot 的 SD 卡后点击右上角「刷新」。</p>
+                  <h3>{t.noSdTitle}</h3>
+                  <p>{t.noSdDesc}</p>
                 </div>
               ) : modules.length === 0 ? (
                 <div className="placeholder">
-                  <h3>暂无模块</h3>
-                  <p>当前存储卡未发现 .so 模块，可点击「导入 .so」添加。</p>
+                  <h3>{t.noModulesTitle}</h3>
+                  <p>{t.noModulesDesc}</p>
                 </div>
               ) : (
                 <div className="group-box">
                   <table>
                     <thead>
                       <tr>
-                        <th style={{ width: 44 }}>启用</th>
-                        <th>模块文件</th>
-                        <th style={{ width: 68 }}>状态</th>
-                        <th style={{ width: 72 }}>体积</th>
-                        <th style={{ width: 92 }}>修改时间</th>
-                        <th style={{ width: 108 }}>操作</th>
+                        <th style={{ width: 44 }}>{t.colEnable}</th>
+                        <th>{t.colFile}</th>
+                        <th style={{ width: 72 }}>{t.colStatus}</th>
+                        <th style={{ width: 72 }}>{t.colSize}</th>
+                        <th style={{ width: 92 }}>{t.colModified}</th>
+                        <th style={{ width: 112 }}>{t.colActions}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -728,13 +774,13 @@ export function App() {
                           </td>
                           <td>
                             {!m.onDisk ? (
-                              <span className="tag danger">缺失</span>
+                              <span className="tag danger">{t.tagMissing}</span>
                             ) : !m.inConfig ? (
-                              <span className="tag warn">未登记</span>
+                              <span className="tag warn">{t.tagUnregistered}</span>
                             ) : m.enabled ? (
-                              <span className="tag ok">已启用</span>
+                              <span className="tag ok">{t.tagEnabled}</span>
                             ) : (
-                              <span className="tag muted">已关闭</span>
+                              <span className="tag muted">{t.tagDisabled}</span>
                             )}
                           </td>
                           <td className="mono muted">
@@ -750,14 +796,14 @@ export function App() {
                                 setPage("logs");
                               }}
                             >
-                              日志
+                              {t.btnLog}
                             </button>
                             <button
                               className="btn ghost danger"
                               disabled={busy}
                               onClick={() => onRemove(m)}
                             >
-                              删除
+                              {t.btnDelete}
                             </button>
                           </td>
                         </tr>
@@ -773,14 +819,14 @@ export function App() {
         {page === "community" && (
           <>
             <header className="page-header">
-              <div className="page-title">模块社区</div>
+              <div className="page-title">{t.navCommunity}</div>
               <div className="header-actions">
                 <button
                   className="btn"
                   disabled={commLoading || !inTauri}
                   onClick={loadCommunity}
                 >
-                  {commLoading ? "刷新中..." : "刷新"}
+                  {commLoading ? t.refreshing : t.refresh}
                 </button>
               </div>
             </header>
@@ -791,25 +837,25 @@ export function App() {
                     className={`seg-tab ${commTab === "official" ? "active" : ""}`}
                     onClick={() => setCommTab("official")}
                   >
-                    官方模块 ({catalog?.officialModules.length ?? 0})
+                    {t.tabOfficial(catalog?.officialModules.length ?? 0)}
                   </button>
                   <button
                     className={`seg-tab ${commTab === "community" ? "active" : ""}`}
                     onClick={() => setCommTab("community")}
                   >
-                    社区模块 ({catalog?.communityModules.length ?? 0})
+                    {t.tabCommunity(catalog?.communityModules.length ?? 0)}
                   </button>
                   <button
                     className={`seg-tab ${commTab === "ports" ? "active" : ""}`}
                     onClick={() => setCommTab("ports")}
                   >
-                    机身移植 ({catalog?.ports.length ?? 0})
+                    {t.tabPorts(catalog?.ports.length ?? 0)}
                   </button>
                 </div>
                 <input
                   className="input"
                   style={{ flex: 1 }}
-                  placeholder="搜索名称、作者、机型或描述..."
+                  placeholder={t.searchPlaceholder}
                   value={commQuery}
                   onChange={(e) => setCommQuery(e.target.value)}
                 />
@@ -817,7 +863,7 @@ export function App() {
 
               {commLoading && !catalog ? (
                 <div className="placeholder">
-                  <h3>正在加载模块索引...</h3>
+                  <h3>{t.loadingIndex}</h3>
                 </div>
               ) : (
                 <div className="group-box">
@@ -838,7 +884,7 @@ export function App() {
                       return !q || hay.includes(q);
                     });
                     if (list.length === 0) {
-                      return <div className="info-row muted">暂无匹配的官方模块</div>;
+                      return <div className="info-row muted">{t.noOfficialMatch}</div>;
                     }
                     return list.map((m) => {
                       const localSha = m.modules
@@ -849,9 +895,9 @@ export function App() {
                         installed &&
                         !!m.sha256 &&
                         localSha === m.sha256.toLowerCase();
-                      const zh = m.i18n?.["zh-CN"];
-                      const displayName = zh?.name || m.name;
-                      const displayDesc = zh?.description || m.description;
+                      const loc = lang === "zh-CN" ? m.i18n?.["zh-CN"] : undefined;
+                      const displayName = loc?.name || m.name;
+                      const displayDesc = loc?.description || m.description;
                       return (
                         <div className="comm-row" key={m.id}>
                           <div style={{ minWidth: 0 }}>
@@ -859,24 +905,28 @@ export function App() {
                               <strong>{displayName}</strong>
                               <span className="tag muted mono">v{m.version}</span>
                               {upToDate ? (
-                                <span className="tag ok">已最新</span>
+                                <span className="tag ok">{t.tagUpToDate}</span>
                               ) : installed ? (
-                                <span className="tag warn">可更新</span>
+                                <span className="tag warn">{t.tagUpdateAvail}</span>
                               ) : null}
                             </div>
                             <div className="comm-desc">{displayDesc}</div>
                             <div className="comm-meta mono">
                               <span>{m.modules.join(", ")}</span>
-                              <span>机型: {m.devices.join(", ")}</span>
+                              <span>
+                                {t.labelModel}: {m.devices.join(", ")}
+                              </span>
                               {m.requires.length > 0 && (
-                                <span>依赖: {m.requires.join(", ")}</span>
+                                <span>
+                                  {t.labelDeps}: {m.requires.join(", ")}
+                                </span>
                               )}
                             </div>
                           </div>
                           <div className="action-btns">
                             {m.releases && (
                               <button className="btn ghost" onClick={() => openUrl(m.releases)}>
-                                发布页
+                                {t.btnReleasePage}
                               </button>
                             )}
                             {m.downloadUrl && m.downloadUrl.toLowerCase().endsWith(".so") ? (
@@ -885,10 +935,10 @@ export function App() {
                                 disabled={!activeSd || !!downloadingId || !inTauri || upToDate}
                                 title={
                                   upToDate
-                                    ? "卡内模块哈希与最新版本一致"
+                                    ? t.tipUpToDate
                                     : activeSd
-                                      ? `下载并校验后安装到 ${activeSd.drive}\\pilot`
-                                      : "请先插入 SD 卡"
+                                      ? t.tipInstallTo(activeSd.drive)
+                                      : t.tipInsertSd
                                 }
                                 onClick={() =>
                                   onDirectInstall(
@@ -901,17 +951,17 @@ export function App() {
                                 }
                               >
                                 {downloadingId === m.id
-                                  ? "安装中..."
+                                  ? t.btnInstalling
                                   : upToDate
-                                    ? "已是最新"
+                                    ? t.btnUpToDate
                                     : installed
-                                      ? "更新"
-                                      : "安装"}
+                                      ? t.btnUpdate
+                                      : t.btnInstall}
                               </button>
                             ) : (
                               m.repo && (
                                 <button className="btn" onClick={() => openUrl(m.repo)}>
-                                  源码
+                                  {t.btnSource}
                                 </button>
                               )
                             )}
@@ -932,7 +982,7 @@ export function App() {
                         m.models.some((x) => x.toLowerCase().includes(q))
                     );
                     if (list.length === 0) {
-                      return <div className="info-row muted">暂无匹配的社区模块</div>;
+                      return <div className="info-row muted">{t.noCommunityMatch}</div>;
                     }
                     return list.map((m) => (
                       <div className="comm-row" key={m.id}>
@@ -945,38 +995,42 @@ export function App() {
                           <div className="comm-desc">{m.description}</div>
                           {m.notes && (
                             <div className="comm-desc" style={{ color: "var(--warn)" }}>
-                              注意: {m.notes}
+                              {t.labelNote}: {m.notes}
                             </div>
                           )}
                           <div className="comm-meta mono">
-                            <span>机型: {m.models.join(", ")}</span>
+                            <span>
+                              {t.labelModel}: {m.models.join(", ")}
+                            </span>
                             <span>FW: {m.firmware.join(", ")}</span>
                             {m.requires.length > 0 && (
-                              <span>依赖: {m.requires.join(", ")}</span>
+                              <span>
+                                {t.labelDeps}: {m.requires.join(", ")}
+                              </span>
                             )}
                           </div>
                         </div>
                         <div className="action-btns">
                           {m.repo && (
                             <button className="btn ghost" onClick={() => openUrl(m.repo)}>
-                              仓库
+                              {t.btnRepo}
                             </button>
                           )}
                           {m.downloadUrl && m.downloadUrl.toLowerCase().endsWith(".so") ? (
                             <button
                               className="btn"
                               disabled={!activeSd || !!downloadingId || !inTauri}
-                              title={activeSd ? `下载并校验后安装到 ${activeSd.drive}\\pilot` : "请先插入 SD 卡"}
+                              title={activeSd ? t.tipInstallTo(activeSd.drive) : t.tipInsertSd}
                               onClick={() =>
                                 onDirectInstall(m.id, m.name, m.downloadUrl!, m.sha256)
                               }
                             >
-                              {downloadingId === m.id ? "安装中..." : "安装"}
+                              {downloadingId === m.id ? t.btnInstalling : t.btnInstall}
                             </button>
                           ) : (
                             m.releases && (
                               <button className="btn" onClick={() => openUrl(m.releases)}>
-                                下载
+                                {t.btnDownload}
                               </button>
                             )
                           )}
@@ -996,7 +1050,7 @@ export function App() {
                         p.description.toLowerCase().includes(q)
                     );
                     if (list.length === 0) {
-                      return <div className="info-row muted">暂无匹配的机身移植</div>;
+                      return <div className="info-row muted">{t.noPortsMatch}</div>;
                     }
                     return list.map((p) => (
                       <div className="comm-row" key={p.id}>
@@ -1016,7 +1070,7 @@ export function App() {
                         <div className="action-btns">
                           {p.repo && (
                             <button className="btn" onClick={() => openUrl(p.repo)}>
-                              仓库
+                              {t.btnRepo}
                             </button>
                           )}
                         </div>
@@ -1032,14 +1086,14 @@ export function App() {
         {page === "logs" && (
           <>
             <header className="page-header">
-              <div className="page-title">日志查看</div>
+              <div className="page-title">{t.navLogs}</div>
               <div className="header-actions">
                 <button
                   className="btn"
                   disabled={!activeSd}
                   onClick={() => activeSd && loadLog(activeSd.drive, logSource)}
                 >
-                  刷新日志
+                  {t.refreshLog}
                 </button>
               </div>
             </header>
@@ -1050,7 +1104,7 @@ export function App() {
                   value={logSource}
                   onChange={(e) => setLogSource(e.target.value)}
                 >
-                  <option value="__main__">主日志 (pilot/log.txt)</option>
+                  <option value="__main__">{t.mainLog}</option>
                   {modules
                     .filter((m) => m.hasModuleLog)
                     .map((m) => (
@@ -1062,12 +1116,12 @@ export function App() {
                 <input
                   className="input"
                   style={{ flex: 1 }}
-                  placeholder="按关键字过滤（例如 STILL_HUB / CP_HDR / MULTI_EXP）"
+                  placeholder={t.logFilterPlaceholder}
                   value={logFilter}
                   onChange={(e) => setLogFilter(e.target.value)}
                 />
               </div>
-              <pre className="log-pre">{filteredLog || "(无日志内容)"}</pre>
+              <pre className="log-pre">{filteredLog || t.noLogContent}</pre>
             </div>
           </>
         )}
@@ -1076,7 +1130,7 @@ export function App() {
           <>
             <header className="page-header">
               <div className="page-title">
-                AP 补丁{" "}
+                {t.navAp}{" "}
                 <span className={`tag ${apBadge.cls}`} style={{ marginLeft: 6 }}>
                   {apBadge.text}
                 </span>
@@ -1086,7 +1140,7 @@ export function App() {
                   className="btn ghost"
                   onClick={() => setApAdvOpen((v) => !v)}
                 >
-                  {apAdvOpen ? "收起维护" : "维护选项"}
+                  {apAdvOpen ? t.maintClose : t.maintOpen}
                 </button>
               </div>
             </header>
@@ -1097,12 +1151,12 @@ export function App() {
                     {patchInfo?.ap.model ?? "ILCE-6700"} · FW {patchInfo?.ap.firmware ?? "2.00"} · /usr/lib/appFw.so
                   </span>
                   <span className={`tag ${patchInfo?.ap.ready ? "ok" : "danger"}`}>
-                    {patchInfo?.ap.ready ? "就绪" : "缺失"}
+                    {patchInfo?.ap.ready ? t.statusReady : t.statusMissing}
                   </span>
                 </div>
                 {patchInfo && patchInfo.ap.missingFiles.length > 0 && (
                   <div className="meta-strip" style={{ color: "var(--danger)" }}>
-                    缺失: {patchInfo.ap.missingFiles.join(", ")}
+                    {t.missingPrefix}: {patchInfo.ap.missingFiles.join(", ")}
                   </div>
                 )}
                 <div className="action-row">
@@ -1112,7 +1166,7 @@ export function App() {
                       disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
                       onClick={() => execAp("prepare_ap")}
                     >
-                      {patchBusy === "ap:prepare_ap" ? "校验中..." : "1. 校验"}
+                      {patchBusy === "ap:prepare_ap" ? t.stepVerifying : t.stepVerify}
                     </button>
                     <button
                       className="btn danger-outline"
@@ -1122,72 +1176,59 @@ export function App() {
                         !inTauri ||
                         !apResult?.canWrite
                       }
-                      onClick={() =>
-                        execAp(
-                          "install",
-                          "确认写入 AP 补丁与 /usr/lib/pilot.so？\n\n期间请勿断开 USB，完成后需拔电池重启。"
-                        )
-                      }
+                      onClick={() => execAp("install", t.confirmApInstall)}
                     >
-                      {patchBusy === "ap:install" ? "写入中..." : "2. 写入"}
+                      {patchBusy === "ap:install" ? t.stepWriting : t.stepWrite}
                     </button>
                   </div>
                   <span className="muted" style={{ fontSize: 11.5 }}>
                     {patchBusy?.startsWith("ap:")
-                      ? "执行中，请勿断开 USB"
+                      ? t.hintRunning
                       : apResult?.canWrite
-                        ? "校验通过"
-                        : "请先校验"}
+                        ? t.hintVerified
+                        : t.hintVerifyFirst}
                   </span>
                 </div>
                 {apAdvOpen && (
                   <div className="adv-bar">
-                    <span className="muted" style={{ fontSize: 11.5 }}>维护</span>
+                    <span className="muted" style={{ fontSize: 11.5 }}>
+                      {t.maintLabel}
+                    </span>
                     <div className="action-btns">
                       <button
                         className="btn"
                         disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
                         onClick={() => execAp("check")}
                       >
-                        校验哈希
+                        {t.btnCheckHash}
                       </button>
                       <button
                         className="btn"
                         disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
                         onClick={() => execAp("writer_check")}
                       >
-                        写入器自检
+                        {t.btnWriterCheck}
                       </button>
                       <button
                         className="btn"
                         disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
-                        onClick={() =>
-                          execAp(
-                            "update_pilot",
-                            "确认更新 /usr/lib/pilot.so？完成后需拔电池重启。"
-                          )
-                        }
+                        onClick={() => execAp("update_pilot", t.confirmApUpdatePilot)}
                       >
-                        更新 pilot.so
+                        {t.btnUpdatePilot}
                       </button>
                       <button
                         className="btn danger-outline"
                         disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
-                        onClick={() =>
-                          execAp(
-                            "restore",
-                            "确认卸载 AP 启动补丁（仅还原 4 个补丁窗口）？完成后需拔电池重启。"
-                          )
-                        }
+                        onClick={() => execAp("restore", t.confirmApRestore)}
                       >
-                        卸载补丁
+                        {t.btnUninstallPatch}
                       </button>
                       <button
                         className="btn"
                         disabled={!patchInfo?.ap.ready || !!patchBusy || !inTauri}
                         onClick={() => execAp("clean")}
                       >
-                        清理暂存
+                        {t.btnClean}
                       </button>
                     </div>
                   </div>
@@ -1196,9 +1237,9 @@ export function App() {
 
               <div className="group-box" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
                 <div className="group-head">
-                  <span>执行日志</span>
+                  <span>{t.execLog}</span>
                   <button className="btn ghost" onClick={() => setApLog("")} disabled={!apLog}>
-                    清空
+                    {t.clear}
                   </button>
                 </div>
                 <pre
@@ -1206,7 +1247,7 @@ export function App() {
                   className="log-pre patch-log"
                   style={{ border: "none", borderRadius: 0 }}
                 >
-                  {apLog || "暂无输出"}
+                  {apLog || t.noOutput}
                 </pre>
               </div>
             </div>
@@ -1217,7 +1258,7 @@ export function App() {
           <>
             <header className="page-header">
               <div className="page-title">
-                UIPC v4{" "}
+                {t.navUipc}{" "}
                 <span className={`tag ${uipcBadge.cls}`} style={{ marginLeft: 6 }}>
                   {uipcBadge.text}
                 </span>
@@ -1227,7 +1268,7 @@ export function App() {
                   className="btn ghost"
                   onClick={() => setUipcAdvOpen((v) => !v)}
                 >
-                  {uipcAdvOpen ? "收起维护" : "维护选项"}
+                  {uipcAdvOpen ? t.maintClose : t.maintOpen}
                 </button>
               </div>
             </header>
@@ -1238,12 +1279,12 @@ export function App() {
                     {patchInfo?.ap.model ?? "ILCE-6700"} · FW {patchInfo?.ap.firmware ?? "2.00"} · /cp/cpapp-b.bin
                   </span>
                   <span className={`tag ${patchInfo?.uipc.ready ? "ok" : "danger"}`}>
-                    {patchInfo?.uipc.ready ? "就绪" : "缺失"}
+                    {patchInfo?.uipc.ready ? t.statusReady : t.statusMissing}
                   </span>
                 </div>
                 {patchInfo && patchInfo.uipc.missingFiles.length > 0 && (
                   <div className="meta-strip" style={{ color: "var(--danger)" }}>
-                    缺失: {patchInfo.uipc.missingFiles.join(", ")}
+                    {t.missingPrefix}: {patchInfo.uipc.missingFiles.join(", ")}
                   </div>
                 )}
                 <div className="action-row">
@@ -1253,7 +1294,7 @@ export function App() {
                       disabled={!patchInfo?.uipc.ready || !!patchBusy || !inTauri}
                       onClick={() => execUipc("cp_check")}
                     >
-                      {patchBusy === "uipc:cp_check" ? "校验中..." : "1. 校验"}
+                      {patchBusy === "uipc:cp_check" ? t.stepVerifying : t.stepVerify}
                     </button>
                     <button
                       className="btn danger-outline"
@@ -1263,65 +1304,52 @@ export function App() {
                         !inTauri ||
                         !uipcResult?.canWrite
                       }
-                      onClick={() =>
-                        execUipc(
-                          "cp_install",
-                          "确认向 /cp/cpapp-b.bin 写入 UIPC v4 补丁？\n\n期间切勿断电、拔线或操作相机，完成后需拔电池冷启动。"
-                        )
-                      }
+                      onClick={() => execUipc("cp_install", t.confirmCpInstall)}
                     >
-                      {patchBusy === "uipc:cp_install" ? "写入中..." : "2. 写入"}
+                      {patchBusy === "uipc:cp_install" ? t.stepWriting : t.stepWrite}
                     </button>
                   </div>
                   <span className="muted" style={{ fontSize: 11.5 }}>
                     {patchBusy?.startsWith("uipc:")
-                      ? "执行中，请勿断开 USB"
+                      ? t.hintRunning
                       : uipcResult?.canWrite
-                        ? "校验通过"
-                        : "请先校验"}
+                        ? t.hintVerified
+                        : t.hintVerifyFirst}
                   </span>
                 </div>
                 {uipcAdvOpen && (
                   <div className="adv-bar">
-                    <span className="muted" style={{ fontSize: 11.5 }}>维护</span>
+                    <span className="muted" style={{ fontSize: 11.5 }}>
+                      {t.maintLabel}
+                    </span>
                     <div className="action-btns">
                       <button
                         className="btn"
                         disabled={!patchInfo?.uipc.ready || !!patchBusy || !inTauri}
                         onClick={() => execUipc("cp_writer_check")}
                       >
-                        写入器自检
+                        {t.btnWriterCheck}
                       </button>
                       <button
                         className="btn danger-outline"
                         disabled={!patchInfo?.uipc.ready || !!patchBusy || !inTauri}
-                        onClick={() =>
-                          execUipc(
-                            "cp_restore",
-                            "确认卸载 UIPC v4 补丁（仅还原 UIPC v4 的 2 个补丁窗口）？完成后需拔电池冷启动。"
-                          )
-                        }
+                        onClick={() => execUipc("cp_restore", t.confirmCpRestore)}
                       >
-                        卸载补丁
+                        {t.btnUninstallPatch}
                       </button>
                       <button
                         className="btn danger-outline"
                         disabled={!patchInfo?.uipc.ready || !!patchBusy || !inTauri}
-                        onClick={() =>
-                          execUipc(
-                            "cp_repair_restore",
-                            "仅在 UIPC v4 写入中断导致异常时使用，强制回写 UIPC v4 窗口原值。确认继续？"
-                          )
-                        }
+                        onClick={() => execUipc("cp_repair_restore", t.confirmCpRepair)}
                       >
-                        中断修复
+                        {t.btnRepair}
                       </button>
                       <button
                         className="btn"
                         disabled={!patchInfo?.uipc.ready || !!patchBusy || !inTauri}
                         onClick={() => execUipc("cp_clean")}
                       >
-                        清理暂存
+                        {t.btnClean}
                       </button>
                     </div>
                   </div>
@@ -1330,13 +1358,13 @@ export function App() {
 
               <div className="group-box" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
                 <div className="group-head">
-                  <span>执行日志</span>
+                  <span>{t.execLog}</span>
                   <button
                     className="btn ghost"
                     onClick={() => setUipcLog("")}
                     disabled={!uipcLog}
                   >
-                    清空
+                    {t.clear}
                   </button>
                 </div>
                 <pre
@@ -1344,8 +1372,82 @@ export function App() {
                   className="log-pre patch-log"
                   style={{ border: "none", borderRadius: 0 }}
                 >
-                  {uipcLog || "暂无输出"}
+                  {uipcLog || t.noOutput}
                 </pre>
+              </div>
+            </div>
+          </>
+        )}
+
+        {page === "settings" && (
+          <>
+            <header className="page-header">
+              <div className="page-title">{t.settingsTitle}</div>
+            </header>
+            <div className="page-body">
+              <div className="group-box">
+                <div className="group-head">
+                  <span>{t.langGroup}</span>
+                </div>
+                <div className="info-row">
+                  <div>
+                    <div>{t.langLabel}</div>
+                    <div className="info-sub">{t.langDesc}</div>
+                  </div>
+                  <div className="seg-tabs">
+                    <button
+                      className={`seg-tab ${lang === "zh-CN" ? "active" : ""}`}
+                      onClick={() => changeLang("zh-CN")}
+                    >
+                      简体中文
+                    </button>
+                    <button
+                      className={`seg-tab ${lang === "en" ? "active" : ""}`}
+                      onClick={() => changeLang("en")}
+                    >
+                      English
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="group-box">
+                <div className="group-head">
+                  <span>{t.aboutGroup}</span>
+                  <span className="mono">v{APP_VERSION}</span>
+                </div>
+                <div className="info-row">
+                  <div>{t.appVersionLabel}</div>
+                  <div className="mono muted">Pilot Manager v{APP_VERSION}</div>
+                </div>
+                <div className="info-row">
+                  <div>{t.licenseLabel}</div>
+                  <div className="mono muted">GPL-3.0</div>
+                </div>
+                <div className="info-row">
+                  <div>{t.repoLabel}</div>
+                  <button className="btn ghost" onClick={() => openUrl(PILOT_REPO_URL)}>
+                    {t.openGithub}
+                  </button>
+                </div>
+              </div>
+
+              <div className="group-box">
+                <div className="group-head">
+                  <span>{t.buildGroup}</span>
+                </div>
+                <div className="meta-strip">{t.buildIntro}</div>
+                {BUILD_STACK.map((item) => (
+                  <div className="info-row" key={item.name}>
+                    <div>
+                      <div>{item.name}</div>
+                      <div className="info-sub">{item.desc}</div>
+                    </div>
+                    <button className="btn ghost" onClick={() => openUrl(item.url)}>
+                      Link
+                    </button>
+                  </div>
+                ))}
               </div>
             </div>
           </>
@@ -1354,15 +1456,13 @@ export function App() {
         <footer className="statusbar">
           <span className={statusMsg.err ? "err" : ""}>{statusMsg.text}</span>
           <span className="mono">
-            {activeSd ? `${activeSd.drive}\\pilot` : "未连接 SD 卡"}
+            {activeSd ? `${activeSd.drive}\\pilot` : t.noSdShort}
           </span>
         </footer>
       </main>
 
       {dragHover && activeSd && (
-        <div className="drop-overlay">
-          松开以导入 .so 模块到 {activeSd.drive}\pilot
-        </div>
+        <div className="drop-overlay">{t.dropOverlay(activeSd.drive)}</div>
       )}
 
       {confirmModal && (
@@ -1372,13 +1472,13 @@ export function App() {
             <div className="modal-body">{confirmModal.message}</div>
             <div className="modal-foot">
               <button className="btn" onClick={() => setConfirmModal(null)}>
-                取消
+                {t.cancel}
               </button>
               <button
                 className={confirmModal.danger ? "btn danger-outline" : "btn primary"}
                 onClick={confirmModal.onConfirm}
               >
-                确认执行
+                {t.confirmExec}
               </button>
             </div>
           </div>
