@@ -184,6 +184,9 @@ def cmd_cpmem_patch(args):
     if not expected or len(expected) != len(replacement):
         print("expected and replacement must be the same non-zero length", file=sys.stderr)
         sys.exit(1)
+    if len(expected) > 512:
+        print("patch payload must be at most 512 bytes", file=sys.stderr)
+        sys.exit(1)
     with connect(args.host, args.port) as s:
         s.sendall(
             f"CPMEM PATCH {args.address} {len(expected)} "

@@ -151,9 +151,12 @@ static int send_all(int fd, const void *buf, size_t len);
 static void send_err(int fd, const char *msg);
 static int recv_exact(int fd, void *buf, size_t len);
 
-/* Written once during module init, before the server thread accepts its first
- * client; acquired on every request so the read cannot be hoisted out of the
- * loop that dispatches commands. */
+/* g_cp_mem is written once during module init, before the server thread accepts
+ * its first client. Requests read it through here rather than dereferencing the
+ * global, so a future re-read after a CP route change stays a one-line edit. The
+ * lock is not held across the CP transfer itself: cp_read/write/patch_bytes call
+ * this once and then talk to the api, and taking the lock around both would
+ * self-deadlock (it is a plain, non-recursive mutex). */
 static const PilotCpMemApi *cp_mem_api(void)
 {
     const PilotCpMemApi *api;
@@ -165,6 +168,9 @@ static const PilotCpMemApi *cp_mem_api(void)
 
 #define CP_CHUNK_MAX 512
 
+/* parse_u64 accepts "0x" hex or plain decimal and rejects anything it does not
+ * consume end to end, so a typo like 0x011C696G cannot be silently truncated to
+ * a valid-looking address. */
 static int parse_u64(const char *text, unsigned long long *out)
 {
     unsigned long long value = 0;
@@ -172,20 +178,25 @@ static int parse_u64(const char *text, unsigned long long *out)
     if (!text || !*text) return 0;
     if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
         text += 2;
-        for (; isxdigit((unsigned char)*text); ++text, ++digits) {
+        for (; isxdigit((unsigned char)*text); ++text) {
             unsigned char ch = (unsigned char)*text;
+            if (digits >= 16) return 0;
             value = value * 16u + (unsigned long long)(ch <= '9' ? ch - '0' : (ch | 0x20) - 'a' + 10);
-            if (digits > 16) return 0;
+            ++digits;
         }
+        if (*text != 0 || digits == 0) return 0;
         *out = value;
-        return digits > 0;
+        return 1;
     }
-    for (; *text >= '0' && *text <= '9'; ++text, ++digits) {
-        if (digits > 19) return 0;
-        value = value * 10u + (unsigned long long)(*text - '0');
+    for (; *text >= '0' && *text <= '9'; ++text) {
+        unsigned long long digit = (unsigned long long)(*text - '0');
+        if (value > (UINT64_MAX - digit) / 10u) return 0;
+        value = value * 10u + digit;
+        ++digits;
     }
+    if (*text != 0 || digits == 0) return 0;
     *out = value;
-    return digits > 0;
+    return 1;
 }
 
 static PilotStatus cp_read_bytes(unsigned long long address, void *buffer, size_t length)
@@ -248,24 +259,27 @@ static int hex_value(int ch)
     return -1;
 }
 
-/* Parses exactly 2*length hex characters, rejecting anything else. */
+/* Parses exactly 2*length hex characters and requires the string to end right
+ * there, so a field can never absorb trailing junk. The length is checked up
+ * front: callers hand in a NUL-terminated slice of the request line, and reading
+ * text[length * 2] before knowing the slice is that long would walk past it. */
 static int parse_hex_bytes(const char *text, unsigned char *out, size_t length)
 {
     size_t i;
-    if (!text) return 0;
+    if (!text || strlen(text) != length * 2) return 0;
     for (i = 0; i < length; ++i) {
         int hi = hex_value((unsigned char)text[i * 2]);
         int lo = hex_value((unsigned char)text[i * 2 + 1]);
         if (hi < 0 || lo < 0) return 0;
         out[i] = (unsigned char)((hi << 4) | lo);
     }
-    return text[length * 2] == 0 || text[length * 2] == ' ';
+    return 1;
 }
 
 static void cp_send_failure(int fd, const char *what, PilotStatus status)
 {
     char line[96];
-    snprintf(line, sizeof(line), "ERR %s failed status=%d", what, (int)status);
+    snprintf(line, sizeof(line), "%s failed status=%d", what, (int)status);
     send_err(fd, line);
 }
 
@@ -287,9 +301,7 @@ static void handle_cpmem_dump(int fd, const char *args)
     }
     /* PILOT_STATUS_UNSUPPORTED here almost always means the CP v4 patch is not
      * installed, so say that instead of making the caller guess. */
-    pthread_mutex_lock(&g_cp_lock);
     status = cp_read_bytes(address, buffer, (size_t)length);
-    pthread_mutex_unlock(&g_cp_lock);
     if (status != PILOT_STATUS_OK) {
         char line[128];
         snprintf(line, sizeof(line),
@@ -327,9 +339,7 @@ static void handle_cpmem_write(int fd, const char *args)
         send_err(fd, "short payload");
         return;
     }
-    pthread_mutex_lock(&g_cp_lock);
     status = cp_write_bytes(address, buffer, (size_t)length);
-    pthread_mutex_unlock(&g_cp_lock);
     if (status != PILOT_STATUS_OK) { cp_send_failure(fd, "cpmem write", status); return; }
     send_all(fd, "OK\n", 3);
 }
@@ -361,16 +371,14 @@ static void handle_cpmem_patch(int fd, const char *args)
     }
     cursor = sp + 1;
     sp = strchr(cursor, ' ');
-    if (!sp) { send_err(fd, "missing replacement bytes"); return; }
+    if (!sp) { send_err(fd, "missing replacement bytes (fields are separated by one space)"); return; }
     *sp = 0;
     if (!parse_hex_bytes(cursor, expected, (size_t)length) ||
         !parse_hex_bytes(sp + 1, replacement, (size_t)length)) {
         send_err(fd, "bad hex payload");
         return;
     }
-    pthread_mutex_lock(&g_cp_lock);
     status = cp_patch_bytes(address, expected, replacement, (size_t)length);
-    pthread_mutex_unlock(&g_cp_lock);
     if (status != PILOT_STATUS_OK) { cp_send_failure(fd, "cpmem patch", status); return; }
     send_all(fd, "OK\n", 3);
 }
@@ -627,7 +635,9 @@ static void handle_put_fsys(int fd, const char *sd_path, long long size)
 
 static void handle_sdb_client(int fd)
 {
-    char line[1024];
+    /* CPMEM PATCH carries two 1024-char hex strings for a 512-byte patch, so
+     * the request line has to hold well over 2 KiB. */
+    char line[4096];
     if (recv_line(fd, line, sizeof(line)) < 0) return;
 
     if (strcmp(line, "PING") == 0) {
@@ -640,7 +650,7 @@ static void handle_sdb_client(int fd)
             send_err(fd, "dangerous command blocked");
             return;
         }
-        char cmd[1100];
+        char cmd[4100];   /* line is 4096, plus " 2>&1" */
         snprintf(cmd, sizeof(cmd), "%s 2>&1", line + 6);
         FILE *fp = popen(cmd, "r");
         if (!fp) { send_err(fd, strerror(errno)); return; }
@@ -705,7 +715,7 @@ static void handle_sdb_client(int fd)
             return;
         }
 
-        char tmp_path[1080];
+        char tmp_path[4110];   /* line is 4096, plus ".sdbtmp" */
         snprintf(tmp_path, sizeof(tmp_path), "%s.sdbtmp", path);
         FILE *fp = fopen(tmp_path, "wb");
         if (!fp) { send_err(fd, strerror(errno)); return; }
