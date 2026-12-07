@@ -41,13 +41,11 @@ ABI 2 · A6700 FW 2.00 — 加载顺序与构建说明见 [modules/README.md](mo
 ## Discussion
 欢迎开 Issue 反馈问题、交流想法或分享实机成果。Fork 提 PR 或申请将插件收录至 [community.json](community.json) 请见 [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)。
 
-## 为什么选择 Pilot
+## Develop
 
 - **卡载与防变砖**：机身 AP 只挂极简引导钩子，所有功能模块与 `/pilot/modules.json` 均放在 SD 卡上；模块异常时拔卡或在配置中禁用即可恢复，不伤及机身固件。
 - **纯内存热补丁（RAM-only）**：各功能由模块在运行时向 AP / CP 内存打补丁，不改写固化固件里的业务二进制，开关与卸载干净可逆。
 - **SDB 无线调试**：通过 `pilot_sdb` 在 Wi-Fi 下直接执行命令、推拉 SD 卡文件、查看日志与访问 CP 内存，无需反复插拔卡和冷启动。
-
-## 文档与下载
 
 - [安装与使用（Pilot Manager / 命令行）](docs/USAGE.zh-CN.md)
 - [模块开发与构建](docs/DEVELOPMENT.md)

@@ -41,13 +41,11 @@ ABI 2 · A6700 FW 2.00 — see [modules/README.md](modules/README.md) for load o
 ## Discussion
 Feel free to open an issue to report bugs, suggest new ideas, or share your success stories. See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) for PRs and adding your plugin to [community.json](community.json).
 
-## Why Pilot
+## Develop
 
 - **SD-card loaded & crash-safe**: Only a minimal boot hook lives on the AP. Modules and `/pilot/modules.json` stay on the SD card—if a module misbehaves, pull the card or disable it in `modules.json` to recover without touching internal flash.
 - **RAM-only patching**: Modules patch AP/CP memory at runtime instead of baking feature changes into persistent firmware binaries, keeping installs clean and reversible.
 - **Wireless debugging (`sdb`)**: Run shell commands, push/pull SD card files, inspect logs, and access CP memory over Wi-Fi via `pilot_sdb` without repeated card swaps and cold reboots.
-
-## Docs & Downloads
 
 - [Installation & usage (Pilot Manager / CLI)](docs/USAGE.md)
 - [Module development & builds](docs/DEVELOPMENT.md) (中文)
