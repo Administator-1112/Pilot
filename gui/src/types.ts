@@ -156,3 +156,10 @@ export interface CommunityCatalog {
   ports: CommunityPortEntry[];
   error: string;
 }
+
+export interface ServiceDriverStatus {
+  status: "ok" | "conflict" | "missing" | string;
+  service: string;
+  helperAvailable: boolean;
+  detail: string;
+}

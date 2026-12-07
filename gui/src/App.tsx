@@ -3,10 +3,12 @@ import {
   type ApAction,
   type UipcAction,
   backupModulesJson,
+  checkServiceDriver,
   downloadAndInstallModule,
   fetchCommunityCatalog,
   getPatchOverview,
   installModule,
+  installWinusbDriver,
   isTauriRuntime,
   listSdModules,
   onFileDrop,
@@ -30,6 +32,7 @@ import type {
   PatchRunResult,
   PilotModuleItem,
   SdCardInfo,
+  ServiceDriverStatus,
 } from "./types";
 
 type PageId =
@@ -51,6 +54,7 @@ const BUILD_STACK = [
   { name: "Rust", desc: "Native Win32 disk/USB scanning, SHA-256 & process bridge", url: "https://www.rust-lang.org" },
   { name: "Python 3.13 Embeddable", desc: "Portable runtime for official Pilot flash toolchain", url: "https://www.python.org" },
   { name: "Sony-PMCA-RE + pyusb + libusb", desc: "USB MSC / service mode authentication & Jiritsu transport", url: "https://github.com/ma1co/Sony-PMCA-RE" },
+  { name: "libwdi", desc: "Built-in Windows WinUSB driver installer (LGPL)", url: "https://github.com/pbatard/libwdi" },
 ];
 
 function fmtSize(bytes: number): string {
@@ -118,6 +122,8 @@ export function App() {
   const [commQuery, setCommQuery] = useState("");
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [dragHover, setDragHover] = useState(false);
+  const [driverStatus, setDriverStatus] = useState<ServiceDriverStatus | null>(null);
+  const [driverBusy, setDriverBusy] = useState(false);
 
   const activeSd = useMemo(
     () => sdCards.find((s) => s.drive === drive) ?? sdCards[0],
@@ -158,6 +164,10 @@ export function App() {
       .then((cams) => setCameras(cams))
       .catch(() => setCameras([]))
       .finally(() => setCamLoading(false));
+
+    checkServiceDriver()
+      .then((st) => setDriverStatus(st))
+      .catch(() => setDriverStatus(null));
   }, [inTauri, drive, t]);
 
   const loadPatchOverview = useCallback(async () => {
@@ -540,6 +550,28 @@ export function App() {
     }
   };
 
+  const onInstallWinusb = () => {
+    if (!inTauri || driverBusy) return;
+    setConfirmModal({
+      title: t.driverConfirmTitle,
+      message: t.driverConfirmMsg,
+      onConfirm: async () => {
+        setConfirmModal(null);
+        setDriverBusy(true);
+        setStatusMsg({ text: t.driverInstalling });
+        try {
+          const st = await installWinusbDriver();
+          setDriverStatus(st);
+          setStatusMsg({ text: t.driverInstallDone });
+        } catch (e) {
+          setStatusMsg({ err: true, text: String(e) });
+        } finally {
+          setDriverBusy(false);
+        }
+      },
+    });
+  };
+
   return (
     <div className="shell">
       {/* Left navigation */}
@@ -646,6 +678,46 @@ export function App() {
                     </div>
                   ))
                 )}
+              </div>
+
+              <div className="group-box">
+                <div className="group-head">
+                  <span>{t.driverGroup}</span>
+                  <span
+                    className={`tag ${
+                      driverStatus?.status === "ok"
+                        ? "ok"
+                        : driverStatus?.status === "conflict"
+                          ? "danger"
+                          : "warn"
+                    }`}
+                  >
+                    {driverStatus?.status === "ok"
+                      ? t.driverOk(driverStatus.service)
+                      : driverStatus?.status === "conflict"
+                        ? t.driverConflict
+                        : t.driverMissing}
+                  </span>
+                </div>
+                <div className="info-row">
+                  <div>
+                    <div className="mono">USB\VID_054C&amp;PID_0336</div>
+                    <div className="info-sub">
+                      {driverStatus?.detail || "-"}
+                    </div>
+                  </div>
+                  <button
+                    className={driverStatus?.status === "ok" ? "btn" : "btn primary"}
+                    disabled={!driverStatus?.helperAvailable || driverBusy || !inTauri}
+                    onClick={onInstallWinusb}
+                  >
+                    {driverBusy
+                      ? t.driverInstalling
+                      : driverStatus?.status === "ok"
+                        ? t.driverReinstallBtn
+                        : t.driverInstallBtn}
+                  </button>
+                </div>
               </div>
 
               <div className="group-box">

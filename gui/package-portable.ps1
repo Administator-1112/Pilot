@@ -122,6 +122,14 @@ Copy-Item (Join-Path $VendorRoot "community.json") (Join-Path $PilotOutDir "comm
 Copy-Item (Join-Path $VendorRoot "models.json") (Join-Path $PilotOutDir "models.json")
 Copy-Item (Join-Path $VendorRoot "modules\modules.json") (Join-Path $PilotOutDir "modules\modules.json")
 
+# Bundled lightweight libwdi WinUSB installer (optional if built in .cache/wdi-build)
+$wdiExe = Join-Path $CacheDir "wdi-build\wdi-simple.exe"
+if (Test-Path $wdiExe) {
+    $drvOut = Join-Path $OutDir "runtime\driver"
+    New-Item -ItemType Directory -Force -Path $drvOut | Out-Null
+    Copy-Item $wdiExe (Join-Path $drvOut "wdi-simple.exe") -Force
+}
+
 Write-Host "[5/5] Creating portable zip archive..." -ForegroundColor Cyan
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path $OutDir -DestinationPath $ZipPath -CompressionLevel Optimal

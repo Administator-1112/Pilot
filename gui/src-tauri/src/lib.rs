@@ -1,10 +1,12 @@
 mod camera;
 mod community;
+mod driver;
 mod patcher;
 mod sdcard;
 
 use camera::{CameraDevice, SdCardInfo};
 use community::CommunityCatalog;
+use driver::ServiceDriverStatus;
 use patcher::{PatchOverview, PatchRunResult};
 use sdcard::PilotModuleItem;
 use std::process::Command;
@@ -131,6 +133,20 @@ async fn download_and_install_module(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn check_service_driver() -> ServiceDriverStatus {
+    tauri::async_runtime::spawn_blocking(driver::check_service_driver)
+        .await
+        .expect("driver check task failed")
+}
+
+#[tauri::command]
+async fn install_winusb_driver() -> Result<ServiceDriverStatus, String> {
+    tauri::async_runtime::spawn_blocking(driver::install_winusb_driver)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -151,6 +167,8 @@ pub fn run() {
             fetch_community_catalog,
             open_external_url,
             download_and_install_module,
+            check_service_driver,
+            install_winusb_driver,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pilot Manager");

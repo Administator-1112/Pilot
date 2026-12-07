@@ -10,6 +10,7 @@ import type {
   PatchRunResult,
   PilotModuleItem,
   SdCardInfo,
+  ServiceDriverStatus,
 } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -131,6 +132,14 @@ export async function downloadAndInstallModule(
     expectedSha256,
     fileName: fileName ?? null,
   });
+}
+
+export async function checkServiceDriver(): Promise<ServiceDriverStatus> {
+  return invoke<ServiceDriverStatus>("check_service_driver");
+}
+
+export async function installWinusbDriver(): Promise<ServiceDriverStatus> {
+  return invoke<ServiceDriverStatus>("install_winusb_driver");
 }
 
 export async function onFileDrop(handlers: {
