@@ -465,10 +465,15 @@ export function App() {
   }, [logText, logFilter]);
 
   const enabledCount = modules.filter((m) => m.enabled).length;
-  const installedSoSet = useMemo(
-    () => new Set(modules.filter((m) => m.onDisk).map((m) => m.name)),
-    [modules]
-  );
+  const installedShaMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of modules) {
+      if (m.onDisk) {
+        map.set(m.name, (m.sha256 || "").toLowerCase());
+      }
+    }
+    return map;
+  }, [modules]);
 
   const openUrl = (url: string) => {
     if (!url) return;
@@ -836,7 +841,14 @@ export function App() {
                       return <div className="info-row muted">暂无匹配的官方模块</div>;
                     }
                     return list.map((m) => {
-                      const installed = m.modules.some((so) => installedSoSet.has(so));
+                      const localSha = m.modules
+                        .map((so) => installedShaMap.get(so))
+                        .find((v) => v !== undefined);
+                      const installed = localSha !== undefined;
+                      const upToDate =
+                        installed &&
+                        !!m.sha256 &&
+                        localSha === m.sha256.toLowerCase();
                       const zh = m.i18n?.["zh-CN"];
                       const displayName = zh?.name || m.name;
                       const displayDesc = zh?.description || m.description;
@@ -846,7 +858,11 @@ export function App() {
                             <div className="comm-title">
                               <strong>{displayName}</strong>
                               <span className="tag muted mono">v{m.version}</span>
-                              {installed && <span className="tag ok">已安装</span>}
+                              {upToDate ? (
+                                <span className="tag ok">已最新</span>
+                              ) : installed ? (
+                                <span className="tag warn">可更新</span>
+                              ) : null}
                             </div>
                             <div className="comm-desc">{displayDesc}</div>
                             <div className="comm-meta mono">
@@ -865,9 +881,15 @@ export function App() {
                             )}
                             {m.downloadUrl && m.downloadUrl.toLowerCase().endsWith(".so") ? (
                               <button
-                                className={installed ? "btn" : "btn primary"}
-                                disabled={!activeSd || !!downloadingId || !inTauri}
-                                title={activeSd ? `下载并校验后安装到 ${activeSd.drive}\\pilot` : "请先插入 SD 卡"}
+                                className={upToDate ? "btn" : "btn primary"}
+                                disabled={!activeSd || !!downloadingId || !inTauri || upToDate}
+                                title={
+                                  upToDate
+                                    ? "卡内模块哈希与最新版本一致"
+                                    : activeSd
+                                      ? `下载并校验后安装到 ${activeSd.drive}\\pilot`
+                                      : "请先插入 SD 卡"
+                                }
                                 onClick={() =>
                                   onDirectInstall(
                                     m.id,
@@ -880,9 +902,11 @@ export function App() {
                               >
                                 {downloadingId === m.id
                                   ? "安装中..."
-                                  : installed
-                                    ? "更新"
-                                    : "安装"}
+                                  : upToDate
+                                    ? "已是最新"
+                                    : installed
+                                      ? "更新"
+                                      : "安装"}
                               </button>
                             ) : (
                               m.repo && (

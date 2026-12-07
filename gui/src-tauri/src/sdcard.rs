@@ -15,6 +15,7 @@ pub struct PilotModuleItem {
     pub in_config: bool,
     pub on_disk: bool,
     pub size_bytes: u64,
+    pub sha256: String,
     pub sha256_short: String,
     pub modified_at: String,
     pub has_module_log: bool,
@@ -59,14 +60,13 @@ fn save_modules_map(pilot_dir: &Path, mods: &Map<String, Value>) -> Result<(), S
     Ok(())
 }
 
-#[allow(dead_code)]
-fn sha256_short(path: &Path) -> String {
+fn sha256_hex(path: &Path) -> String {
     let mut f = match File::open(path) {
         Ok(f) => f,
         Err(_) => return String::new(),
     };
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 16384];
+    let mut buf = [0u8; 32768];
     loop {
         match f.read(&mut buf) {
             Ok(0) => break,
@@ -74,8 +74,7 @@ fn sha256_short(path: &Path) -> String {
             Err(_) => return String::new(),
         }
     }
-    let digest = hasher.finalize();
-    format!("{:x}", digest).chars().take(12).collect()
+    format!("{:x}", hasher.finalize())
 }
 
 pub fn quick_module_counts(pilot_dir: &Path) -> (usize, usize) {
@@ -146,7 +145,12 @@ pub fn list_modules(drive: &str) -> Result<Vec<PilotModuleItem>, String> {
         } else {
             (0, String::new())
         };
-        let hash = String::new();
+        let full_hash = if on_disk {
+            sha256_hex(&so_path)
+        } else {
+            String::new()
+        };
+        let short_hash: String = full_hash.chars().take(12).collect();
 
         let stem = name.trim_end_matches(".so");
         let mlog_path = pilot_dir.join("modules").join(stem).join("module.log");
@@ -161,7 +165,8 @@ pub fn list_modules(drive: &str) -> Result<Vec<PilotModuleItem>, String> {
             in_config,
             on_disk,
             size_bytes,
-            sha256_short: hash,
+            sha256: full_hash,
+            sha256_short: short_hash,
             modified_at,
             has_module_log,
             module_log_bytes,

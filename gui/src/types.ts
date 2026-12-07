@@ -32,6 +32,7 @@ export interface PilotModuleItem {
   inConfig: boolean;
   onDisk: boolean;
   sizeBytes: number;
+  sha256: string;
   sha256Short: string;
   modifiedAt: string;
   hasModuleLog: boolean;
