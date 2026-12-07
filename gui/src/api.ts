@@ -119,6 +119,20 @@ export async function openExternalUrl(url: string): Promise<void> {
   return invoke<void>("open_external_url", { url });
 }
 
+export async function downloadAndInstallModule(
+  drive: string,
+  downloadUrl: string,
+  expectedSha256: string,
+  fileName?: string
+): Promise<PilotModuleItem[]> {
+  return invoke<PilotModuleItem[]>("download_and_install_module", {
+    drive,
+    downloadUrl,
+    expectedSha256,
+    fileName: fileName ?? null,
+  });
+}
+
 export async function onFileDrop(handlers: {
   onEnter?: () => void;
   onLeave?: () => void;

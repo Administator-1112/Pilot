@@ -95,12 +95,16 @@ export interface OfficialModuleEntry {
   id: string;
   name: string;
   version: string;
+  releaseTag?: string;
   abi: number;
   devices: string[];
   modules: string[];
   requires: string[];
   repo: string;
   releases: string;
+  downloadUrl?: string;
+  sizeBytes?: number;
+  sha256?: string;
   description: string;
   i18n?: Record<string, ModuleI18nText>;
 }
@@ -109,8 +113,13 @@ export interface CommunityModuleEntry {
   id: string;
   name: string;
   author: string;
+  version?: string;
+  releaseTag?: string;
   repo: string;
   releases: string;
+  downloadUrl?: string;
+  sizeBytes?: number;
+  sha256?: string;
   models: string[];
   firmware: string[];
   abi: number;
@@ -124,7 +133,11 @@ export interface CommunityPortEntry {
   id: string;
   name: string;
   author: string;
+  version?: string;
+  releaseTag?: string;
   repo: string;
+  releases?: string;
+  downloadUrl?: string;
   modelId: string;
   camera: string;
   firmware: string[];

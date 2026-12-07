@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 
 $GuiDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ParentDir = (Resolve-Path (Join-Path $GuiDir "..")).Path
-if (Test-Path (Join-Path $ParentDir "tools\pilot.py")) {
+if ((Test-Path (Join-Path $ParentDir "tools\pilot.py")) -and (Test-Path (Join-Path $ParentDir "requirements-camera.txt"))) {
     $VendorRoot = $ParentDir
 } else {
     $RepoRoot = (Resolve-Path (Join-Path $GuiDir "..\..")).Path

@@ -3,6 +3,7 @@ import {
   type ApAction,
   type UipcAction,
   backupModulesJson,
+  downloadAndInstallModule,
   fetchCommunityCatalog,
   getPatchOverview,
   installModule,
@@ -84,6 +85,7 @@ export function App() {
   const [commLoading, setCommLoading] = useState(false);
   const [commTab, setCommTab] = useState<CommunityTab>("official");
   const [commQuery, setCommQuery] = useState("");
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [dragHover, setDragHover] = useState(false);
 
   const activeSd = useMemo(
@@ -473,6 +475,32 @@ export function App() {
     openExternalUrl(url).catch((e) => setStatusMsg({ err: true, text: String(e) }));
   };
 
+  const onDirectInstall = async (
+    id: string,
+    label: string,
+    downloadUrl: string,
+    sha256?: string,
+    fileName?: string
+  ) => {
+    if (!activeSd || downloadingId) return;
+    setDownloadingId(id);
+    setStatusMsg({ text: `正在下载并校验 ${label}...` });
+    try {
+      const updated = await downloadAndInstallModule(
+        activeSd.drive,
+        downloadUrl,
+        sha256 ?? "",
+        fileName
+      );
+      setModules(updated);
+      setStatusMsg({ text: `已下载校验并安装 ${label} 到 ${activeSd.drive}\\pilot` });
+    } catch (e) {
+      setStatusMsg({ err: true, text: String(e) });
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   return (
     <div className="shell">
       {/* Left navigation */}
@@ -830,15 +858,38 @@ export function App() {
                             </div>
                           </div>
                           <div className="action-btns">
-                            {m.repo && (
-                              <button className="btn ghost" onClick={() => openUrl(m.repo)}>
-                                源码
+                            {m.releases && (
+                              <button className="btn ghost" onClick={() => openUrl(m.releases)}>
+                                发布页
                               </button>
                             )}
-                            {m.releases && (
-                              <button className="btn" onClick={() => openUrl(m.releases)}>
-                                下载
+                            {m.downloadUrl && m.downloadUrl.toLowerCase().endsWith(".so") ? (
+                              <button
+                                className={installed ? "btn" : "btn primary"}
+                                disabled={!activeSd || !!downloadingId || !inTauri}
+                                title={activeSd ? `下载并校验后安装到 ${activeSd.drive}\\pilot` : "请先插入 SD 卡"}
+                                onClick={() =>
+                                  onDirectInstall(
+                                    m.id,
+                                    displayName,
+                                    m.downloadUrl!,
+                                    m.sha256,
+                                    m.modules[0]
+                                  )
+                                }
+                              >
+                                {downloadingId === m.id
+                                  ? "安装中..."
+                                  : installed
+                                    ? "更新"
+                                    : "安装"}
                               </button>
+                            ) : (
+                              m.repo && (
+                                <button className="btn" onClick={() => openUrl(m.repo)}>
+                                  源码
+                                </button>
+                              )
                             )}
                           </div>
                         </div>
@@ -887,10 +938,23 @@ export function App() {
                               仓库
                             </button>
                           )}
-                          {m.releases && (
-                            <button className="btn" onClick={() => openUrl(m.releases)}>
-                              下载
+                          {m.downloadUrl && m.downloadUrl.toLowerCase().endsWith(".so") ? (
+                            <button
+                              className="btn"
+                              disabled={!activeSd || !!downloadingId || !inTauri}
+                              title={activeSd ? `下载并校验后安装到 ${activeSd.drive}\\pilot` : "请先插入 SD 卡"}
+                              onClick={() =>
+                                onDirectInstall(m.id, m.name, m.downloadUrl!, m.sha256)
+                              }
+                            >
+                              {downloadingId === m.id ? "安装中..." : "安装"}
                             </button>
+                          ) : (
+                            m.releases && (
+                              <button className="btn" onClick={() => openUrl(m.releases)}>
+                                下载
+                              </button>
+                            )
                           )}
                         </div>
                       </div>

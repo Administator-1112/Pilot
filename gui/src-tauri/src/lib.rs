@@ -112,6 +112,25 @@ fn open_external_url(url: String) -> Result<(), String> {
     community::open_external_url(&url)
 }
 
+#[tauri::command]
+async fn download_and_install_module(
+    drive: String,
+    download_url: String,
+    expected_sha256: String,
+    file_name: Option<String>,
+) -> Result<Vec<PilotModuleItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        community::download_and_install_module(
+            &drive,
+            &download_url,
+            &expected_sha256,
+            file_name.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -131,6 +150,7 @@ pub fn run() {
             run_uipc_action,
             fetch_community_catalog,
             open_external_url,
+            download_and_install_module,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pilot Manager");
