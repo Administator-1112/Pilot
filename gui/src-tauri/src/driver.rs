@@ -132,17 +132,39 @@ pub fn install_winusb_driver() -> Result<ServiceDriverStatus, String> {
 
     #[cfg(target_os = "windows")]
     {
-        let helper_str = helper.to_string_lossy().replace('\'', "''");
+        let tmp_base = std::env::temp_dir().join("pilot-winusb");
+        let _ = std::fs::create_dir_all(&tmp_base);
+        let drv_dir = tmp_base.join("drv");
+        let log_path = tmp_base.join("install.log");
+        let bat_path = tmp_base.join("run_wdi.bat");
+        let _ = std::fs::remove_file(&log_path);
+
+        let bat_content = format!(
+            "@echo off\r\n\"{}\" -n \"Sony Service Mode\" -m \"Sony Corporation\" -v 0x054c -p 0x0336 -t 0 -f sony_service_winusb.inf -d \"{}\" -l 2 > \"{}\" 2>&1\r\nexit /b %ERRORLEVEL%\r\n",
+            helper.display(),
+            drv_dir.display(),
+            log_path.display()
+        );
+        std::fs::write(&bat_path, bat_content)
+            .map_err(|e| format!("写入驱动安装脚本失败: {}", e))?;
+
+        let bat_escaped = bat_path.to_string_lossy().replace('\'', "''");
         let ps_script = format!(
-            "$p = Start-Process -FilePath '{}' -ArgumentList @('-n','Sony Service Mode','-m','Sony Corporation','-v','0x054c','-p','0x0336','-t','0','-f','sony_service_winusb.inf','-s') -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
-            helper_str
+            "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c \"{}\"' -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode",
+            bat_escaped
         );
 
         let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW);
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &ps_script,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
 
         let out = cmd
             .output()
@@ -153,6 +175,20 @@ pub fn install_winusb_driver() -> Result<ServiceDriverStatus, String> {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             if err.contains("canceled") || err.contains("取消") {
                 return Err("已取消管理员授权".to_string());
+            }
+            let log_tail = std::fs::read_to_string(&log_path)
+                .ok()
+                .map(|s| {
+                    s.lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                })
+                .unwrap_or_default();
+            if !log_tail.is_empty() {
+                return Err(format!("WinUSB 安装失败 ({}): {}", code, log_tail));
             }
             return Err(format!("WinUSB 驱动安装未完成 (退出码 {})", code));
         }
