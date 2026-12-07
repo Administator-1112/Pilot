@@ -9,7 +9,7 @@ Pilot 是索尼相机的模块化扩展框架，支持运行时访问 AP / CP �
 
 <table>
   <tr>
-    <td width="50%"><img width="100%" alt="Pilot 界面" src="https://github.com/user-attachments/assets/01ff953c-8194-448d-98f2-8f38e3fe164e" /></td>
+    <td width="50%"><img width="100%" alt="Pilot Manager GUI" src="gui/assets/market.png" /></td>
     <td width="50%"><img width="100%" alt="De-Squeeze 实时取景" src="modules/desqueeze/assets/desqueeze_view.png" /></td>
   </tr>
   <tr>

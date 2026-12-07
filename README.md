@@ -9,7 +9,7 @@ Pilot is a modular extension framework for Sony cameras. It supports runtime acc
 
 <table>
   <tr>
-    <td width="50%"><img width="100%" alt="Pilot UI" src="https://github.com/user-attachments/assets/01ff953c-8194-448d-98f2-8f38e3fe164e" /></td>
+    <td width="50%"><img width="100%" alt="Pilot Manager GUI" src="gui/assets/market.png" /></td>
     <td width="50%"><img width="100%" alt="De-Squeeze live view" src="modules/desqueeze/assets/desqueeze_view.png" /></td>
   </tr>
   <tr>
