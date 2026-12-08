@@ -204,7 +204,7 @@ static PilotStatus cp_read_bytes(unsigned long long address, void *buffer, size_
     const PilotCpMemApi *mem = cp_mem_api();
     unsigned char *out = buffer;
     size_t done = 0;
-    if (!mem || !mem->read) return PILOT_STATUS_UNSUPPORTED;
+    if (!PM_CP_HAS(mem, read)) return PILOT_STATUS_UNSUPPORTED;
     while (done < length) {
         size_t want = length - done;
         if (want > CP_CHUNK_MAX) want = CP_CHUNK_MAX;
@@ -220,7 +220,7 @@ static PilotStatus cp_write_bytes(unsigned long long address, const void *buffer
     const PilotCpMemApi *mem = cp_mem_api();
     const unsigned char *in = buffer;
     size_t done = 0;
-    if (!mem || !mem->write) return PILOT_STATUS_UNSUPPORTED;
+    if (!PM_CP_HAS(mem, write)) return PILOT_STATUS_UNSUPPORTED;
     while (done < length) {
         size_t want = length - done;
         if (want > CP_CHUNK_MAX) want = CP_CHUNK_MAX;
@@ -240,7 +240,7 @@ static PilotStatus cp_patch_bytes(unsigned long long address,
     const unsigned char *want = expected;
     const unsigned char *have = replacement;
     size_t done = 0;
-    if (!mem || !mem->patch) return PILOT_STATUS_UNSUPPORTED;
+    if (!PM_CP_HAS(mem, patch)) return PILOT_STATUS_UNSUPPORTED;
     while (done < length) {
         size_t chunk = length - done;
         if (chunk > CP_CHUNK_MAX) chunk = CP_CHUNK_MAX;
@@ -283,7 +283,7 @@ static void cp_send_failure(int fd, const char *what, PilotStatus status)
     send_err(fd, line);
 }
 
-static void handle_cpmem_dump(int fd, const char *args)
+static void handle_cpmem_dump(int fd, char *args)
 {
     unsigned long long address = 0, length = 0;
     unsigned char buffer[512];
@@ -291,7 +291,12 @@ static void handle_cpmem_dump(int fd, const char *args)
     PilotStatus status;
 
     sp = strchr(args, ' ');
-    if (!sp || !parse_u64(args, &address) || !parse_u64(sp + 1, &length)) {
+    if (!sp) {
+        send_err(fd, "usage: CPMEM READ <hex-address> <length>");
+        return;
+    }
+    *sp = 0;
+    if (!parse_u64(args, &address) || !parse_u64(sp + 1, &length)) {
         send_err(fd, "usage: CPMEM READ <hex-address> <length>");
         return;
     }
@@ -319,7 +324,7 @@ static void handle_cpmem_dump(int fd, const char *args)
     send_all(fd, buffer, (size_t)length);
 }
 
-static void handle_cpmem_write(int fd, const char *args)
+static void handle_cpmem_write(int fd, char *args)
 {
     unsigned long long address = 0, length = 0;
     unsigned char buffer[512];
@@ -327,7 +332,12 @@ static void handle_cpmem_write(int fd, const char *args)
     PilotStatus status;
 
     sp = strchr(args, ' ');
-    if (!sp || !parse_u64(args, &address) || !parse_u64(sp + 1, &length)) {
+    if (!sp) {
+        send_err(fd, "usage: CPMEM WRITE <hex-address> <length>");
+        return;
+    }
+    *sp = 0;
+    if (!parse_u64(args, &address) || !parse_u64(sp + 1, &length)) {
         send_err(fd, "usage: CPMEM WRITE <hex-address> <length>");
         return;
     }
@@ -348,11 +358,11 @@ static void handle_cpmem_write(int fd, const char *args)
  * The expected bytes travel in the command line so the write only lands when
  * the current CP bytes still match, which is what makes re-applying a probe
  * patch safe. */
-static void handle_cpmem_patch(int fd, const char *args)
+static void handle_cpmem_patch(int fd, char *args)
 {
     unsigned long long address = 0, length = 0;
     unsigned char expected[512], replacement[512];
-    char *cursor = (char *)args;
+    char *cursor = args;
     char *sp;
     PilotStatus status;
 
@@ -383,7 +393,7 @@ static void handle_cpmem_patch(int fd, const char *args)
     send_all(fd, "OK\n", 3);
 }
 
-static void handle_cpmem(int fd, const char *args)
+static void handle_cpmem(int fd, char *args)
 {
     if (!cp_mem_api()) { send_err(fd, "cp_mem unavailable"); return; }
     if (strncmp(args, "READ ", 5) == 0) { handle_cpmem_dump(fd, args + 5); return; }
@@ -796,7 +806,8 @@ PilotStatus pilot_module_init(const PilotApi *api)
     static int started;
     const PilotFileApi *file = pm_file_api(api);
     if (!PM_FILE_HAS(file, read)) return PILOT_STATUS_UNSUPPORTED;
-    if (api && PM_CP_HAS(api->cp_mem, read)) {
+    if (pm_api_compatible(api, offsetof(PilotApi, cp_mem) + sizeof(api->cp_mem)) &&
+        PM_CP_HAS(api->cp_mem, read)) {
         pthread_mutex_lock(&g_cp_lock);
         g_cp_mem = api->cp_mem;
         pthread_mutex_unlock(&g_cp_lock);
