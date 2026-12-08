@@ -24,6 +24,8 @@ static const int k_scope_h[3] = { 100, 136, 170 };
 static const char *const k_size_choices[3] = { "小", "中", "大" };
 static const char *const k_mon_size_choices[MON_MENU_SIZE_COUNT] = { "小", "中", "大" };
 static const char *const k_mon_style_choices[MON_MENU_STYLE_COUNT] = { "紧凑", "展开" };
+static const char *const k_mon_buf_choices[MON_MENU_BUF_COUNT] = { "原始计数", "百分比" };
+static const char *const k_mon_rate_choices[MON_MENU_RATE_COUNT] = { "1 秒", "250 毫秒", "100 毫秒" };
 
 typedef enum {
     SCOPE_MODE_RGB_PARADE = 0,
@@ -501,6 +503,10 @@ static void on_mon_size_opt(PilotUiOption *opt, void *user);
 static void on_mon_toggle_opt(PilotUiOption *opt, void *user);
 static void on_mon_showall_opt(PilotUiOption *opt, void *user);
 static void on_mon_lock_opt(PilotUiOption *opt, void *user);
+static void on_mon_bufmode_opt(PilotUiOption *opt, void *user);
+static void on_mon_rate_opt(PilotUiOption *opt, void *user);
+static void on_mon_markidle_opt(PilotUiOption *opt, void *user);
+static void on_mon_markfull_opt(PilotUiOption *opt, void *user);
 
 static const char *const k_onoff_choices[2] = { "关闭", "开启" };
 
@@ -674,6 +680,45 @@ static PilotUiOption g_sub_mon_opts[] = {
         .user         = (void *)(MON_SHOW_CARD),
     },
     {
+        .label        = "连拍缓冲",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = 1,
+        .choices      = k_onoff_choices,
+        .choice_count = 2,
+        .on_change    = on_mon_toggle_opt,
+        .user         = (void *)(MON_SHOW_BUF),
+    },
+    {
+        .label        = "缓冲显示方式",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = MON_BUF_RAW,
+        .choices      = k_mon_buf_choices,
+        .choice_count = MON_MENU_BUF_COUNT,
+        .on_change    = on_mon_bufmode_opt,
+    },
+    {
+        .label        = "刷新率",
+        .kind         = PILOT_UI_OPT_ENUM,
+        .value        = MON_RATE_FAST,
+        .choices      = k_mon_rate_choices,
+        .choice_count = MON_MENU_RATE_COUNT,
+        .on_change    = on_mon_rate_opt,
+    },
+    {
+        .label        = "缓冲归零标定",
+        .kind         = PILOT_UI_OPT_ACTION,
+        .value        = 0,
+        .action_text  = "标定",
+        .on_change    = on_mon_markidle_opt,
+    },
+    {
+        .label        = "标定满水位",
+        .kind         = PILOT_UI_OPT_ACTION,
+        .value        = 0,
+        .action_text  = "标定",
+        .on_change    = on_mon_markfull_opt,
+    },
+    {
         .label        = "全部显示",
         .kind         = PILOT_UI_OPT_ENUM,
         .value        = 1,
@@ -695,6 +740,11 @@ enum {
     MON_OPT_CPU,
     MON_OPT_MEM,
     MON_OPT_CARD,
+    MON_OPT_BUF,
+    MON_OPT_BUFMODE,
+    MON_OPT_RATE,
+    MON_OPT_MARKIDLE,
+    MON_OPT_MARKFULL,
     MON_OPT_ALL,
     MON_OPT_COUNT
 };
@@ -761,7 +811,44 @@ static void on_mon_showall_opt(PilotUiOption *opt, void *user)
     g_sub_mon_opts[MON_OPT_CPU].value  = (mask & MON_SHOW_CPU) ? 1 : 0;
     g_sub_mon_opts[MON_OPT_MEM].value  = (mask & MON_SHOW_MEM) ? 1 : 0;
     g_sub_mon_opts[MON_OPT_CARD].value = (mask & MON_SHOW_CARD) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_BUF].value  = (mask & MON_SHOW_BUF) ? 1 : 0;
     canvas_config_mark_dirty();
+}
+
+static void on_mon_bufmode_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (!opt) return;
+    int m = opt->value;
+    if (m < 0) m = 0;
+    if (m >= MON_MENU_BUF_COUNT) m = MON_MENU_BUF_COUNT - 1;
+    canvas_mon_widget_set_buf_mode(m, 1);
+    canvas_config_mark_dirty();
+}
+
+static void on_mon_rate_opt(PilotUiOption *opt, void *user)
+{
+    (void)user;
+    if (!opt) return;
+    int r = opt->value;
+    if (r < 0) r = 0;
+    if (r >= MON_MENU_RATE_COUNT) r = MON_MENU_RATE_COUNT - 1;
+    canvas_mon_widget_set_rate(r, 1);
+    canvas_config_mark_dirty();
+}
+
+static void on_mon_markidle_opt(PilotUiOption *opt, void *user)
+{
+    (void)opt;
+    (void)user;
+    canvas_mon_widget_mark_idle();
+}
+
+static void on_mon_markfull_opt(PilotUiOption *opt, void *user)
+{
+    (void)opt;
+    (void)user;
+    canvas_mon_widget_mark_full();
 }
 
 /* Mirror the widget state back into the menu values.  Called after a config
@@ -778,6 +865,9 @@ static void mon_menu_sync_from_widget(void)
     g_sub_mon_opts[MON_OPT_CPU].value     = (mask & MON_SHOW_CPU) ? 1 : 0;
     g_sub_mon_opts[MON_OPT_MEM].value     = (mask & MON_SHOW_MEM) ? 1 : 0;
     g_sub_mon_opts[MON_OPT_CARD].value    = (mask & MON_SHOW_CARD) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_BUF].value     = (mask & MON_SHOW_BUF) ? 1 : 0;
+    g_sub_mon_opts[MON_OPT_BUFMODE].value = canvas_mon_widget_get_buf_mode();
+    g_sub_mon_opts[MON_OPT_RATE].value    = canvas_mon_widget_get_rate();
     g_sub_mon_opts[MON_OPT_ALL].value     = (mask == (int)MON_SHOW_ALL) ? 1 : 0;
 }
 
@@ -965,6 +1055,8 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
     int apply_mon_sz = -1;
     int apply_mon_show = -1;
     int apply_mon_lock = -1;
+    int apply_mon_bufmode = -1;
+    int apply_mon_rate = -1;
     pthread_mutex_lock(&g_scope_lock);
     if (strcmp(key, "mode") == 0 && v >= 0 && v < SCOPE_MODE_COUNT) {
         g_scope_mode = v;
@@ -1014,6 +1106,12 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         apply_mon_show = v;
     } else if (strcmp(key, "mon_lock") == 0) {
         apply_mon_lock = v ? 1 : 0;
+    } else if (strcmp(key, "mon_bufmode") == 0 && v >= 0 &&
+               v < MON_MENU_BUF_COUNT) {
+        apply_mon_bufmode = v;
+    } else if (strcmp(key, "mon_rate") == 0 && v >= 0 &&
+               v < MON_MENU_RATE_COUNT) {
+        apply_mon_rate = v;
     } else if (strcmp(key, "lock") == 0 || strcmp(key, "scope_lock") == 0) {
         g_scope_locked = v ? 1 : 0;
         g_sub_scope_opts[4].value = g_scope_locked;
@@ -1037,6 +1135,10 @@ static void scope_on_cfg_load(PilotPanel *panel, const char *key, const char *va
         canvas_mon_widget_set_show(apply_mon_show, 0);
     if (apply_mon_lock >= 0)
         canvas_mon_widget_set_locked(apply_mon_lock);
+    if (apply_mon_bufmode >= 0)
+        canvas_mon_widget_set_buf_mode(apply_mon_bufmode, 0);
+    if (apply_mon_rate >= 0)
+        canvas_mon_widget_set_rate(apply_mon_rate, 0);
     mon_menu_sync_from_widget();
     if (apply_always >= 0)
         canvas_set_always_on(apply_always);
@@ -1064,12 +1166,15 @@ static int scope_on_cfg_save(PilotPanel *panel, char *buf, size_t cap)
     int mosz   = canvas_mon_widget_get_size();
     int moshow = canvas_mon_widget_get_show();
     int molock = canvas_mon_widget_is_locked();
+    int mobufm = canvas_mon_widget_get_buf_mode();
+    int morate = canvas_mon_widget_get_rate();
     return snprintf(buf, cap,
                     "mode=%d\nscope_size=%d\nfc=%d\nfocal=%d\nfocal_lock=%d\n"
                     "gamma=%d\nwb=%d\ndisp_sep=%d\nscope_lock=%d\nfocus_distance=%d\n"
-                    "mon_enabled=%d\nmon_style=%d\nmon_size=%d\nmon_show=%d\nmon_lock=%d\n",
+                    "mon_enabled=%d\nmon_style=%d\nmon_size=%d\nmon_show=%d\nmon_lock=%d\n"
+                    "mon_bufmode=%d\nmon_rate=%d\n",
                     m, ssz, fc, fm, fl, g, w, ds, sl, fd,
-                    moen, mosty, mosz, moshow, molock);
+                    moen, mosty, mosz, moshow, molock, mobufm, morate);
 }
 
 void canvas_scope_widget_init(void)

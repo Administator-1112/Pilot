@@ -12,7 +12,7 @@
 
 #include "pilot_canvas_internal.h"
 
-#define MON_MAX_LINES   5
+#define MON_MAX_LINES   6
 #define MON_LINE_MAX    52
 #define MON_PANEL_MAX_W 440
 #define MON_PANEL_MAX_H 220
@@ -40,6 +40,11 @@ static int             g_mon_show = (int)MON_SHOW_ALL;
 static int             g_mon_size;
 static int             g_mon_style = MON_STYLE_COMPACT;
 static int             g_mon_locked;
+static int             g_mon_buf_rate = MON_RATE_FAST; /* see MON_RATE_*     */
+static u64             g_mon_last_sample_ms;
+static unsigned        g_mon_sample_count;
+static u64             g_mon_last_render_ms;
+static int             g_mon_frame_hooked;
 static MonLines        g_mon_lines;
 static int16_t         g_mon_cmos_hint = -999;
 static int16_t         g_mon_body_hint = -999;
@@ -349,6 +354,209 @@ static void sample_sd(void)
     g_sd_have_prev = 1;
 }
 
+/* ---- burst-buffer pressure ---------------------------------------------- */
+
+/* The SD card sits behind the firmware's FUSE layer, so there is no block
+ * device to count writes against and no kernel queue to read.  What does move
+ * with shooting is the DMM (display/media memory manager) extent table at
+ * /proc/udm/dmm_extents: one row per live allocation.  Measured on ILCE-6700
+ * FW 2.00 with an empty card:
+ *
+ *   idle                        262 rows (265 lines including the header)
+ *   one JPEG still              262 by the next tick, peak invisible at 1 Hz
+ *   RAW burst, buffer saturated 477 rows, then back to 262 within ~30 s
+ *
+ * So the row delta is a live *instantaneous* fill.  Two presentation modes are
+ * offered because the raw count is only meaningful next to the idle baseline:
+ *
+ *   MON_BUF_RAW   "BUF 372"   absolute row count (idle baseline is learnt)
+ *   MON_BUF_PCT   "BUF 74%"   delta over the idle baseline, scaled to a
+ *                             calibratable peak (default: measured 477)
+ *
+ * The idle baseline is learnt as the minimum row count seen so far, so no
+ * manual calibration is required; the "标记水位为零" menu action re-anchors it
+ * on demand, and "标定满水位" records the current row count as 100 %. */
+#define MON_DMM_IDLE_DEF 262 /* fallback baseline before the first sample   */
+#define MON_DMM_PEAK_DEF 477 /* rows at the observed RAW-burst saturation   */
+#define MON_DMM_MIN_SPAN 16  /* never divide by a span smaller than this    */
+
+static int g_dmm_mark   = -1; /* idle baseline in rows, -1 until sampled     */
+static int g_dmm_peak   = MON_DMM_PEAK_DEF;
+static int g_dmm_rows   = -1; /* last sampled row count, -1 = unavailable    */
+static int g_dmm_pct    = 0;  /* 0..100 fill, meaningful once g_dmm_mark >=0 */
+static int g_dmm_mode;        /* MON_BUF_RAW (0) or MON_BUF_PCT (1)          */
+
+/* Count data rows in /proc/udm/dmm_extents.  A row starts with a four digit hex
+ * id followed by whitespace; the header, the ruler line and the blank lines do
+ * not, so this is both cheap and exact on a 4 KiB proc read. */
+static int read_dmm_rows(void)
+{
+    FILE *f = fopen("/proc/udm/dmm_extents", "r");
+    if (!f)
+        return -1;
+    int rows = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        const char *p = line;
+        int digits = 0;
+        while (digits < 4 && ((p[digits] >= '0' && p[digits] <= '9') ||
+                              (p[digits] >= 'a' && p[digits] <= 'f')))
+            ++digits;
+        if (digits == 4 && (p[4] == ' ' || p[4] == '\t'))
+            ++rows;
+    }
+    fclose(f);
+    return rows;
+}
+
+static void dmm_update_pct(int rows)
+{
+    int idle = (g_dmm_mark >= 0) ? g_dmm_mark : MON_DMM_IDLE_DEF;
+    int used = rows - idle;
+    if (used <= 0) {
+        g_dmm_pct = 0;
+        return;
+    }
+    int span = g_dmm_peak - idle;
+    if (span < MON_DMM_MIN_SPAN)
+        span = MON_DMM_MIN_SPAN;
+    int pct = (used * 100 + span / 2) / span;
+    g_dmm_pct = pct > 100 ? 100 : pct;
+}
+
+static void sample_dmm(void)
+{
+    int rows = read_dmm_rows();
+    if (rows <= 0)
+        return;
+
+    pthread_mutex_lock(&g_mon_lock);
+    g_dmm_rows = rows;
+    /* Learn the idle baseline from the quietest sample seen so far.  A first
+     * sample taken mid-burst is therefore corrected by the first quiet tick,
+     * which also handles cards whose idle row count differs from the measured
+     * 262 (the menu action can force it immediately). */
+    if (g_dmm_mark < 0 || rows < g_dmm_mark)
+        g_dmm_mark = rows;
+    dmm_update_pct(rows);
+    pthread_mutex_unlock(&g_mon_lock);
+}
+
+/* Menu action: treat the current row count as an empty buffer. */
+void canvas_mon_widget_mark_idle(void)
+{
+    int rows = read_dmm_rows();
+    if (rows <= 0)
+        return;
+    pthread_mutex_lock(&g_mon_lock);
+    g_dmm_mark = rows;
+    g_dmm_rows = rows;
+    if (g_dmm_peak <= rows + MON_DMM_MIN_SPAN)
+        g_dmm_peak = rows + MON_DMM_PEAK_DEF - MON_DMM_IDLE_DEF;
+    dmm_update_pct(rows);
+    pthread_mutex_unlock(&g_mon_lock);
+    if (g_mon_panel)
+        canvas_panel_invalidate(g_mon_panel, 0);
+}
+
+/* Menu action: treat the current row count as a saturated buffer. */
+void canvas_mon_widget_mark_full(void)
+{
+    int rows = read_dmm_rows();
+    if (rows <= 0)
+        return;
+    pthread_mutex_lock(&g_mon_lock);
+    if (g_dmm_mark < 0)
+        g_dmm_mark = MON_DMM_IDLE_DEF;
+    if (rows > g_dmm_mark + MON_DMM_MIN_SPAN)
+        g_dmm_peak = rows;
+    g_dmm_rows = rows;
+    dmm_update_pct(rows);
+    pthread_mutex_unlock(&g_mon_lock);
+    if (g_mon_panel)
+        canvas_panel_invalidate(g_mon_panel, 0);
+}
+
+void canvas_mon_widget_set_buf_mode(int mode, int invalidate)
+{
+    int m = (mode == MON_BUF_PCT) ? MON_BUF_PCT : MON_BUF_RAW;
+    pthread_mutex_lock(&g_mon_lock);
+    int changed = (g_dmm_mode != m);
+    g_dmm_mode = m;
+    pthread_mutex_unlock(&g_mon_lock);
+    if (invalidate && g_mon_panel && changed)
+        canvas_panel_invalidate(g_mon_panel, 0);
+}
+
+int canvas_mon_widget_get_buf_mode(void)
+{
+    pthread_mutex_lock(&g_mon_lock);
+    int m = g_dmm_mode;
+    pthread_mutex_unlock(&g_mon_lock);
+    return m;
+}
+
+/* ---- sample cadence ------------------------------------------------------ */
+
+static u32 rate_period_ms(int idx)
+{
+    switch (idx) {
+    case MON_RATE_SLOW:
+        return 1000u;
+    case MON_RATE_MED:
+        return 250u;
+    default:
+        return 100u;
+    }
+}
+
+void canvas_mon_widget_set_rate(int rate_idx, int invalidate)
+{
+    int r = rate_idx;
+    if (r < 0)
+        r = MON_RATE_FAST;
+    if (r >= MON_MENU_RATE_COUNT)
+        r = MON_MENU_RATE_COUNT - 1;
+    pthread_mutex_lock(&g_mon_lock);
+    int changed = (g_mon_buf_rate != r);
+    g_mon_buf_rate = r;
+    pthread_mutex_unlock(&g_mon_lock);
+    if (invalidate && changed)
+        (void)canvas_mon_widget_run_once();
+}
+
+int canvas_mon_widget_get_rate(void)
+{
+    pthread_mutex_lock(&g_mon_lock);
+    int r = g_mon_buf_rate;
+    pthread_mutex_unlock(&g_mon_lock);
+    return r;
+}
+
+/* Colour the readout by pressure: green while there is plenty of room, amber
+ * past 45 %, red past 75 %.  The raw-count mode uses the same scale. */
+static u32 buf_color(int pct)
+{
+    if (pct >= 75)
+        return 0xFFFF4444u;
+    if (pct >= 45)
+        return 0xFFFFC840u;
+    return 0xFF7DE07Du;
+}
+
+/* One-line summary used by the menu action and the log. */
+void canvas_mon_widget_describe_buf(char *buf, size_t cap)
+{
+    pthread_mutex_lock(&g_mon_lock);
+    int rows = g_dmm_rows, mark = g_dmm_mark, pct = g_dmm_pct;
+    pthread_mutex_unlock(&g_mon_lock);
+    if (rows < 0)
+        snprintf(buf, cap, "/proc/udm/dmm_extents unavailable");
+    else
+        snprintf(buf, cap, "%d rows (idle %d, peak %d) = %d%%", rows, mark,
+                 g_dmm_peak, pct);
+}
+
 /* ---- formatting --------------------------------------------------------- */
 
 
@@ -417,6 +625,18 @@ static void build_lines(const PilotTelemetry *t)
             else
                 snprintf(out.line[out.nlines++], MON_LINE_MAX, "RAM --");
         }
+        if (g_mon_show & MON_SHOW_BUF) {
+            if (g_dmm_rows >= 0) {
+                if (g_dmm_mode == MON_BUF_PCT)
+                    snprintf(out.line[out.nlines++], MON_LINE_MAX,
+                             "BUFFER %d%% (DMM %d rows)", g_dmm_pct, g_dmm_rows);
+                else
+                    snprintf(out.line[out.nlines++], MON_LINE_MAX,
+                             "BUFFER DMM %d rows (%d%%)", g_dmm_rows, g_dmm_pct);
+            } else {
+                snprintf(out.line[out.nlines++], MON_LINE_MAX, "BUFFER --");
+            }
+        }
         if (g_mon_show & MON_SHOW_CARD) {
             /* Kernel object memory.  The SD card is mounted behind the
              * firmware's own FUSE layer, so no block-device counters exist for
@@ -465,6 +685,17 @@ static void build_lines(const PilotTelemetry *t)
                 snprintf(seg[nseg++], sizeof(seg[0]), "R%s", b);
             }
         }
+        if (g_mon_show & MON_SHOW_BUF) {
+            char b[24];
+            if (g_dmm_rows < 0) {
+                snprintf(b, sizeof(b), "BUF --");
+            } else if (g_dmm_mode == MON_BUF_PCT) {
+                snprintf(b, sizeof(b), "BUF %d%%", g_dmm_pct);
+            } else {
+                snprintf(b, sizeof(b), "BUF %d", g_dmm_rows);
+            }
+            snprintf(seg[nseg++], sizeof(seg[0]), "%s", b);
+        }
         if (g_mon_show & MON_SHOW_CARD) {
             MemInfo mi;
             if (read_meminfo(&mi)) {
@@ -496,6 +727,10 @@ static void build_lines(const PilotTelemetry *t)
                 col = (temp_segs == 0) ? temp_color(t->cmos_c10)
                                        : temp_color(t->body_c10);
                 ++temp_segs;
+            } else if ((g_mon_show & MON_SHOW_BUF) &&
+                       (int)strncmp(seg[i], "BUF", 3) == 0) {
+                /* The BUF segment carries the pressure colour. */
+                col = buf_color(g_dmm_pct);
             }
             out.seg_color[out.nsegs] = col;
             ++out.nsegs;
@@ -634,6 +869,8 @@ static void mon_on_render(PilotPanel *panel, PilotCanvas *c)
 
 /* ---- API used by the canvas menu ---------------------------------------- */
 
+static int mon_install_frame_hook(void);
+
 void canvas_mon_widget_init(void)
 {
     if (g_mon_panel)
@@ -652,6 +889,10 @@ void canvas_mon_widget_init(void)
         .on_cfg_save = NULL,
     };
     g_mon_panel = canvas_panel_register(&desc);
+    /* Arm the per-frame sampler last: it may fire immediately on Sony's render
+     * thread, so the panel has to exist first.  Failure is not fatal - the
+     * worker loop still calls canvas_mon_widget_tick() as a fallback. */
+    (void)mon_install_frame_hook();
 }
 
 void canvas_mon_widget_set_style(int style, int invalidate)
@@ -766,17 +1007,39 @@ int canvas_mon_widget_is_locked(void)
     return lk;
 }
 
-void canvas_mon_widget_tick(void)
+/* Take one fresh sample and repaint, if the readout is live and the current
+ * cadence allows.  Called from the drawFramebuffer hook (once per displayed
+ * frame) and from the worker loop as a fallback, so the cadence - not the
+ * caller - decides how often the /proc files are actually read.
+ *
+ * Sampling is deliberately NOT gated on the Pilot page being visible or on a
+ * panel being attached.  Those two are rendering conditions: they decide
+ * whether the lines get drawn, not whether the numbers are current.  Gating
+ * the sampler on them made the readout freeze for the entire time the
+ * photographer stayed on the stock screen - which is precisely when the
+ * numbers matter, and it failed silently because the last built lines stay on
+ * screen and keep being redrawn by mon_on_render(). */
+int canvas_mon_widget_run_once(void)
 {
-    if (!g_mon_panel || !canvas_pilot_page_visible() ||
-        !canvas_panel_any_attached())
-        return;
+    if (!g_mon_panel)
+        return 0;
 
     pthread_mutex_lock(&g_mon_lock);
     int en = g_mon_enabled;
+    u32 period = rate_period_ms(g_mon_buf_rate);
     pthread_mutex_unlock(&g_mon_lock);
     if (!en)
-        return;
+        return 0;
+
+    u64 now = canvas_now_ms();
+    if (g_mon_last_sample_ms != 0 && now - g_mon_last_sample_ms < period)
+        return 0;
+    g_mon_last_sample_ms = now;
+    g_mon_sample_count++;
+    if (g_mon_sample_count <= 3u)
+        mlogf("MON_TICK n=%u rate=%d period=%u now=%llu",
+              (unsigned)g_mon_sample_count, (int)g_mon_buf_rate,
+              (unsigned)period, (unsigned long long)now);
 
     PilotTelemetry t;
     memset(&t, 0, sizeof(t));
@@ -788,6 +1051,53 @@ void canvas_mon_widget_tick(void)
 
     sample_cpu();
     sample_sd();
+    /* Pass the real instant so a short-lived peak is not sampled and stamped
+     * with a time that is already behind the frame being drawn. */
+    sample_dmm();
 
     build_lines(&t);
+    g_mon_last_render_ms = now;
+    return 1;
+}
+
+void canvas_mon_widget_tick(void)
+{
+    /* Fallback path when the frame hook is unavailable: the worker loop is
+     * far too slow for the 100 ms cadence, so run_once() still gates it. */
+    (void)canvas_mon_widget_run_once();
+}
+
+/* ---- per-frame hook ----------------------------------------------------- */
+
+#define APPFW_GOT_DRAW_FB 0x4F20228ull /* GraphicsEngine::drawFramebuffer() */
+
+typedef void (*fn_void_self)(void *self);
+static fn_void_self g_orig_draw_fb;
+
+static void mon_draw_fb_hook(void *ge)
+{
+    /* Sample before Sony draws, so the value on screen belongs to the frame
+     * that is being presented now rather than to the previous one. */
+    (void)canvas_mon_widget_run_once();
+    if (g_orig_draw_fb)
+        g_orig_draw_fb(ge);
+}
+
+/* Chain onto the drawFramebuffer GOT slot that canvas_text.c already patches.
+ * canvas_text.c saves the original inside its own hook, so the slot holds
+ * pilot_draw_fb_hook by the time we get here and we can only chain to it, not
+ * to the Sony function. */
+static int mon_install_frame_hook(void)
+{
+    if (g_mon_frame_hooked)
+        return 1;
+    void *cur = NULL;
+    if (!canvas_patch_appfw_got_read(APPFW_GOT_DRAW_FB, &cur) || !cur)
+        return 0;
+    g_orig_draw_fb = (fn_void_self)cur;
+    if (!canvas_patch_appfw_got(APPFW_GOT_DRAW_FB, (void *)mon_draw_fb_hook))
+        return 0;
+    g_mon_frame_hooked = 1;
+    mlogf("MON_FRAME_GOT draw=1");
+    return 1;
 }

@@ -143,6 +143,7 @@ u64  canvas_now_ms(void);
 
 uintptr_t canvas_appfw_base(void);
 int  canvas_patch_appfw_got(uintptr_t got_off, void *hook);
+int  canvas_patch_appfw_got_read(uintptr_t got_off, void **out);
 int  canvas_patch_exact_got(uintptr_t got_off, uintptr_t expected_fn_off, void *hook);
 
 /* Verified from libObj.so 0x151250: Element/Node parent pointer at +0x18
@@ -284,10 +285,25 @@ void canvas_status_widget_tick(void);
 #define MON_SHOW_CPU  (1u << 2)  /* AP CPU load                            */
 #define MON_SHOW_MEM  (1u << 3)  /* AP RAM used / total                    */
 #define MON_SHOW_CARD (1u << 4)  /* cached / dirty / slab                  */
-#define MON_SHOW_ALL  ((1u << 5) - 1u)
+#define MON_SHOW_BUF  (1u << 5)  /* burst-buffer pressure (DMM extents)    */
+#define MON_SHOW_ALL  ((1u << 6) - 1u)
 
 #define MON_MENU_SIZE_COUNT 3
 #define MON_MENU_STYLE_COUNT 2
+#define MON_MENU_BUF_COUNT 2
+/* Burst-buffer readout mode (canvas_mon_widget.c). */
+#define MON_BUF_RAW 0
+#define MON_BUF_PCT 1
+/* Sampling cadence.  Fresh samples are taken from the per-frame
+ * drawFramebuffer GOT hook (canvas_mon_widget_frame), gated by this period;
+ * canvas_mon_widget_tick() in the 33 ms worker loop is only a fallback for the
+ * case where the frame hook could not be armed.  The card/slab readout wants a
+ * coarse period, the DMM row count a fine one - a single still is over in a
+ * couple of hundred milliseconds, which 1 Hz cannot see. */
+#define MON_MENU_RATE_COUNT 3
+#define MON_RATE_SLOW  0         /* 1000 ms - legacy behaviour              */
+#define MON_RATE_MED   1         /* 250 ms                                  */
+#define MON_RATE_FAST  2         /* 100 ms - per-shot visible              */
 #define MON_SEG_MAX 8
 
 /* Rendering style.  COMPACT reproduces the legacy "status" bar (one horizontal
@@ -307,6 +323,14 @@ void canvas_mon_widget_set_locked(int locked);
 int  canvas_mon_widget_is_locked(void);
 void canvas_mon_widget_set_style(int style, int invalidate);
 int  canvas_mon_widget_get_style(void);
+void canvas_mon_widget_set_buf_mode(int mode, int invalidate);
+int  canvas_mon_widget_get_buf_mode(void);
+void canvas_mon_widget_set_rate(int rate_idx, int invalidate);
+int  canvas_mon_widget_get_rate(void);
+int  canvas_mon_widget_run_once(void);
+void canvas_mon_widget_mark_idle(void);
+void canvas_mon_widget_mark_full(void);
+void canvas_mon_widget_describe_buf(char *buf, size_t cap);
 int  canvas_mon_widget_last_cmos_c10(void);
 int  canvas_mon_widget_last_body_c10(void);
 

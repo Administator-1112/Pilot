@@ -64,6 +64,18 @@ int canvas_patch_appfw_got(uintptr_t got_off, void *hook)
     return g_api->memory_patch(got, &cur, &repl, sizeof(repl)) == PILOT_STATUS_OK;
 }
 
+int canvas_patch_appfw_got_read(uintptr_t got_off, void **out)
+{
+    uintptr_t base = canvas_appfw_base();
+    if (!base || !g_api || !g_api->memory_read || !out)
+        return 0;
+    uintptr_t cur = 0;
+    if (g_api->memory_read(base + got_off, &cur, sizeof(cur)) != PILOT_STATUS_OK)
+        return 0;
+    *out = (void *)cur;
+    return 1;
+}
+
 int canvas_patch_exact_got(uintptr_t got_off, uintptr_t expected_fn_off, void *hook)
 {
     uintptr_t base = canvas_appfw_base();
