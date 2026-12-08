@@ -69,10 +69,20 @@ def connect(host: str, port: int) -> socket.socket:
     return socket.create_connection((host, port), timeout=15)
 
 
+def print_reply(s):
+    """Print a one-line reply (OK / ERR ...) and fail the exit code on ERR."""
+    reply = recv_line(s)
+    if reply.startswith("OK"):
+        print(reply)
+        return
+    print(reply, file=sys.stderr)
+    sys.exit(1)
+
+
 def cmd_ping(args):
     with connect(args.host, args.port) as s:
         s.sendall(b"PING\n")
-        print(recv_line(s))
+        print_reply(s)
 
 
 def cmd_shell(args):
@@ -127,6 +137,64 @@ def cmd_push(args):
         print(f"Pushed {size} bytes -> {args.remote}")
 
 
+def cmd_cpmem_read(args):
+    if not 1 <= args.length <= 512:
+        print("length must be 1..512", file=sys.stderr)
+        sys.exit(1)
+    with connect(args.host, args.port) as s:
+        s.sendall(f"CPMEM READ {args.address} {args.length}\n".encode("utf-8"))
+        hdr = recv_line(s)
+        if not hdr.startswith("OK "):
+            print(hdr, file=sys.stderr)
+            sys.exit(1)
+        size = int(hdr[3:])
+        data = recv_exact(s, size) if size > 0 else b""
+    for off in range(0, len(data), 16):
+        chunk = data[off : off + 16]
+        hexed = " ".join(f"{b:02x}" for b in chunk)
+        printable = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+        print(f"+{off:03x}: {hexed:<47}  {printable}")
+
+
+def cmd_cpmem_write(args):
+    try:
+        data = bytes.fromhex(args.hex.replace(",", " "))
+    except ValueError:
+        print("hex payload must be an even number of hex digits", file=sys.stderr)
+        sys.exit(1)
+    if not data:
+        print("empty payload", file=sys.stderr)
+        sys.exit(1)
+    if len(data) > 512:
+        print("payload must be at most 512 bytes", file=sys.stderr)
+        sys.exit(1)
+    with connect(args.host, args.port) as s:
+        s.sendall(f"CPMEM WRITE {args.address} {len(data)}\n".encode("utf-8"))
+        s.sendall(data)
+        print_reply(s)
+
+
+def cmd_cpmem_patch(args):
+    try:
+        expected = bytes.fromhex(args.expected.replace(",", " ").replace(" ", ""))
+        replacement = bytes.fromhex(args.replacement.replace(",", " ").replace(" ", ""))
+    except ValueError:
+        print("hex payload must be an even number of hex digits", file=sys.stderr)
+        sys.exit(1)
+    if not expected or len(expected) != len(replacement):
+        print("expected and replacement must be the same non-zero length", file=sys.stderr)
+        sys.exit(1)
+    if len(expected) > 512:
+        print("patch payload must be at most 512 bytes", file=sys.stderr)
+        sys.exit(1)
+    with connect(args.host, args.port) as s:
+        s.sendall(
+            f"CPMEM PATCH {args.address} {len(expected)} "
+            f"{expected.hex()} {replacement.hex()}\n".encode("utf-8")
+        )
+        print_reply(s)
+
+
 def main():
     p = argparse.ArgumentParser(description="Sony Debug Bridge (SDB) client")
     p.add_argument("host", help="Camera IP address (e.g. 192.168.1.108)")
@@ -149,6 +217,25 @@ def main():
     sp_push.add_argument("local")
     sp_push.add_argument("remote")
     sp_push.set_defaults(func=cmd_push)
+
+    sp_cp = sub.add_parser("cpmem", help="CP (BIONZ XR) memory access")
+    cp_sub = sp_cp.add_subparsers(dest="cp_action", required=True)
+
+    cp_read = cp_sub.add_parser("read", help="dump CP memory (1..512 bytes)")
+    cp_read.add_argument("address", help="hex CP address, e.g. 0x011C6964")
+    cp_read.add_argument("length", type=int, help="byte count, 1..512")
+    cp_read.set_defaults(func=cmd_cpmem_read)
+
+    cp_write = cp_sub.add_parser("write", help="write CP memory (1..512 bytes)")
+    cp_write.add_argument("address", help="hex CP address")
+    cp_write.add_argument("hex", help="hex bytes, e.g. 'de ad be ef'")
+    cp_write.set_defaults(func=cmd_cpmem_write)
+
+    cp_patch = cp_sub.add_parser("patch", help="write only if the current bytes match")
+    cp_patch.add_argument("address", help="hex CP address")
+    cp_patch.add_argument("expected", help="hex bytes that must be there now")
+    cp_patch.add_argument("replacement", help="hex bytes to write")
+    cp_patch.set_defaults(func=cmd_cpmem_patch)
 
     args = p.parse_args()
     args.func(args)
