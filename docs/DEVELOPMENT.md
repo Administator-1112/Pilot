@@ -28,6 +28,16 @@ PILOT_SYSROOT=/path/to/target/sysroot bash patch/tests/run_pilot_runtime_smoke.s
 
 通过 `PILOT_SYSROOT` 和 `PILOT_CC` 指定目标 sysroot 与交叉编译器。
 
+### 版本号
+
+相机菜单显示的是 `PilotApi.version_string`，也就是 `pilot.so` 里的字符串常量，与 SD 卡上的模块无关。`build_pilot_dso.sh` 按以下优先级决定这个值：
+
+1. 环境变量 `PILOT_VERSION`（自助构建、测试用）；
+2. 仓库里最近的核心 tag（形如 `v0.2.2`）→ 生成 `Pilot v0.2.2`；
+3. 否则用 `patch/pilot.h` 里的字面量。模块 tag（如 `menu-ui-v0.4.0`）不算核心版本，会退回第 3 条。
+
+因此发版时 tag 与二进制里的版本号不会再各说各话：`v0.2.2` 曾经发出一个仍显示 `Pilot v0.2.0` 的 `pilot.so`，因为字面量是手改的。`patch/tests/test_version_stamp.py` 覆盖了这几条分支。
+
 ### AP 刷写器
 
 构建 `patch/pilot_ap_flash.c`（固定 4096 页对齐，检查 AArch64、`INIT`、无 `NEEDED`/`TEXTREL` 且不超过 64 KiB）：

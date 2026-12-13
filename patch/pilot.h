@@ -11,7 +11,12 @@ extern "C" {
 #endif
 
 #define PILOT_ABI_VERSION 2u
+/* Release builds pass -DPILOT_VERSION_STRING=... (patch/build_pilot_dso.sh derives
+ * it from the nearest release tag); the literal is only the fallback for a
+ * standalone compile of this tree. */
+#ifndef PILOT_VERSION_STRING
 #define PILOT_VERSION_STRING "Pilot v0.2.2"
+#endif
 #define PILOT_MODULE_INIT_SYMBOL "pilot_module_init"
 #define PILOT_MODULE_FILE_TRANSFER_MAX (1024u * 1024u)
 #define PILOT_CP_MEM_TRANSFER_MAX 4096u
